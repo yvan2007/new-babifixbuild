@@ -181,3 +181,17 @@ class TokenAuthMiddlewareTest(TestCase):
         )
         # Either 403 (role mismatch) or endpoint-specific error
         self.assertIn(resp.status_code, [403, 401, 405])
+
+    def test_login_blocks_cross_app_role_when_app_role_sent(self):
+        """Un compte client ne peut pas se connecter dans l'app prestataire."""
+        resp = self.client.post(
+            '/api/auth/login',
+            data=json.dumps({
+                'username': 'auth_user',
+                'password': 'Pwd1!',
+                'app_role': 'prestataire',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json().get('error'), 'wrong_app_role')

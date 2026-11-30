@@ -177,7 +177,7 @@ class BabifixRemoteConfig {
       final base = babifixApiBaseUrl();
       final resp = await http
           .get(
-            Uri.parse('$base/api/client/reservations'),
+            Uri.parse('$base/api/client/reservations/list'),
             headers: <String, String>{
               'Authorization': 'Bearer ${token.trim()}',
               'Accept': 'application/json',

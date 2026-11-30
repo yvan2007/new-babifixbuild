@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../json_utils.dart';
 import '../../services/babifix_api.dart';
 import '../chat/chat_room_screen.dart';
 import '../../shared/geo_utils.dart';
@@ -577,8 +578,17 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         '&date=${date.toIso8601String().split('T')[0]}',
       );
       final token = await BabifixUserStore.getApiToken();
-      final resp = await http
-          .get(uri, headers: token != null ? {'Authorization': 'Bearer $token'} : null)
+      if (token == null || token.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _checkingAvailability = false;
+            _providerAvailable = null;
+            _availabilityMessage = '';
+          });
+        }
+        return;
+      }
+      final resp = await BabifixUserStore.authGet(uri.toString())
           .timeout(const Duration(seconds: 10));
 
       if (resp.statusCode == 200 && mounted) {
@@ -632,8 +642,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           'title': widget.serviceTitle,
         },
       );
-      final resp = await http
-          .get(uri, headers: {'Authorization': 'Bearer $token'})
+      final resp = await BabifixUserStore.authGet(uri.toString())
           .timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) return true;
       final j = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -804,12 +813,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         if (token == null || token.isEmpty) {
           errorMsg = 'Connectez-vous pour reserver';
         } else {
-          final resp = await http.post(
-            Uri.parse('${babifixApiBaseUrl()}/api/client/reservations'),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json',
-            },
+          final resp = await BabifixUserStore.authPost(
+            '/api/client/reservations',
             body: jsonEncode({...data, 'use_devis': true}),
           );
           if (resp.statusCode == 201) {
@@ -818,13 +823,8 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
             reference = j['reference'] as String?;
             _alertedSosCount = (j['alerted_providers_count'] as num?)?.toInt() ?? 0;
           } else {
-            try {
-              final body = jsonDecode(resp.body) as Map<String, dynamic>;
-              errorMsg = (body['message'] ?? body['error'] ?? 'Erreur ${resp.statusCode}')
-                  .toString();
-            } catch (_) {
-              errorMsg = 'Erreur ${resp.statusCode}';
-            }
+            final formatted = babifixFormatApiErrorBody(resp.body);
+            errorMsg = formatted.isNotEmpty ? formatted : 'Erreur ${resp.statusCode}';
           }
         }
       } catch (e) {

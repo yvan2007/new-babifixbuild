@@ -170,14 +170,18 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
         if (mounted) setState(() => _loadingMe = false);
         return;
       }
-      babifixRegisterFcm(tok);
       for (int attempt = 0; attempt < 3; attempt++) {
         if (!mounted) return;
         try {
           final res = await babifixAuthGet(
             '${babifixApiBaseUrl()}/api/prestataire/me',
           ).timeout(const Duration(seconds: 60));
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            if (mounted) setState(() => _loadingMe = false);
+            return;
+          }
           if (res.statusCode == 200) {
+            babifixRegisterFcm(tok);
             final data = jsonDecode(res.body) as Map<String, dynamic>;
             final prov = data['provider'] as Map<String, dynamic>? ?? {};
             final st = data['stats'] as Map<String, dynamic>? ?? {};

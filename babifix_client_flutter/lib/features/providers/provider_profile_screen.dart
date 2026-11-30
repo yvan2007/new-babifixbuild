@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../babifix_money.dart';
+import '../../json_utils.dart';
 import '../../models/client_models.dart';
 import '../../services/zego_call_service.dart';
 import '../../user_store.dart';
@@ -209,8 +210,8 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 'reference': respJson['reference'] as String?,
               };
             }
-            final err = jsonDecode(res.body);
-            return {'ok': false, 'error': err['error'] ?? res.body};
+            final detail = babifixFormatApiErrorBody(res.body);
+            return {'ok': false, 'error': detail.isNotEmpty ? detail : 'Erreur ${res.statusCode}'};
           } catch (e) {
             debugPrint('❌ PROVIDER PROFILE ERROR: $e');
             return {'ok': false, 'error': '$e'};

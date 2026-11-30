@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -5,10 +7,17 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:babifix_prestataire_flutter/features/wallet/babifix_wallet_card.dart';
 import 'package:babifix_prestataire_flutter/firebase_options.dart';
 import 'package:babifix_prestataire_flutter/shared/error_utils.dart';
+import 'package:babifix_prestataire_flutter/shared/services/babifix_user_store.dart';
 import 'package:babifix_prestataire_flutter/shared/widgets/babifix_slide_to_confirm.dart';
 
 void main() {
   test('translateErrorCode traduit les erreurs de role et KYC en francais', () {
+    final djangoPro =
+        '${base64Url.encode(utf8.encode('{"uid":4,"role":"prestataire"}')).replaceAll('=', '')}:1ts:sig';
+    final djangoCli =
+        '${base64Url.encode(utf8.encode('{"uid":5,"role":"client"}')).replaceAll('=', '')}:1ts:sig';
+    expect(BabifixUserStore.extractTokenRole(djangoPro), 'prestataire');
+    expect(BabifixUserStore.extractTokenRole(djangoCli), 'client');
     expect(translateErrorCode('forbidden_role'), contains('Prestataire'));
     expect(translateErrorCode('kyc_required_to_operate'), contains('KYC'));
     expect(apiErrorMessage('{"error":"wrong_app_role"}'), contains('Prestataire'));

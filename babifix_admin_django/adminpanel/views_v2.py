@@ -140,7 +140,10 @@ def api_app_log_error(request):
     source = "mobile_pro" if "prest" in app or "pro" in app else "mobile_client"
     extra_payload = redact_mapping(p.get("extra")) if isinstance(p.get("extra"), dict) else ""
 
-    logger.error("MOBILE[%s/%s v%s] %s\n%s", app, platform, version, msg, stack)
+    if level in {"slow", "warning"}:
+        logger.warning("MOBILE[%s/%s v%s] %s", app, platform, version, msg)
+    else:
+        logger.error("MOBILE[%s/%s v%s] %s\n%s", app, platform, version, msg, stack)
     record_system_event(
         source=source,
         level=level,

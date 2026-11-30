@@ -17,10 +17,17 @@ String _fakeJwt(Map<String, dynamic> payload) {
   return '$h.$p.sig';
 }
 
+String _fakeDjangoSigned(Map<String, dynamic> payload) {
+  final p = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
+  return '$p:1uAbCd:hmacSigHere';
+}
+
 void main() {
   test('extractJwtRole et traduction erreurs Auth/Role', () {
     expect(BabifixUserStore.extractJwtRole(_fakeJwt({'sub': 1, 'role': 'client'})), 'client');
     expect(BabifixUserStore.extractJwtRole(_fakeJwt({'sub': 2, 'role': 'prestataire'})), 'prestataire');
+    expect(BabifixUserStore.extractJwtRole(_fakeDjangoSigned({'uid': 9, 'role': 'prestataire'})), 'prestataire');
+    expect(BabifixUserStore.extractJwtRole(_fakeDjangoSigned({'uid': 10, 'role': 'client'})), 'client');
     expect(BabifixUserStore.extractJwtRole('invalid-token'), '');
 
     expect(

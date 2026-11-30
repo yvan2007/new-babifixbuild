@@ -82,7 +82,11 @@ class BabifixFcm {
           );
         }
       } catch (_) {}
-      if (kDebugMode) {
+      const bool useEmulator = bool.fromEnvironment(
+        'USE_FIREBASE_EMULATOR',
+        defaultValue: false,
+      );
+      if (kDebugMode && useEmulator) {
         try {
           // Sur Android émulateur, l'hôte est 10.0.2.2, pas localhost.
           final host = (!kIsWeb && Platform.isAndroid) ? '10.0.2.2' : 'localhost';
@@ -95,6 +99,7 @@ class BabifixFcm {
       _initOK = true;
       debugPrint('BABIFIX FCM: initialisé avec succès');
     } catch (e) {
+      _initAttempted = false;
       debugPrint('BABIFIX FCM: init ignorée ($e)');
     }
   }
@@ -283,21 +288,43 @@ class BabifixFcm {
           .timeout(const Duration(seconds: 6));
       if (tok == null || tok.isEmpty) return;
 
-      Future<void> send(String t, String jwt) async {
-        if (jwt.isEmpty || t.isEmpty) return;
+      Future<bool> send(String t, String jwt) async {
+        if (jwt.isEmpty || t.isEmpty) return false;
         final uri = Uri.parse('${babifixApiBaseUrl()}/api/auth/fcm-token');
-        await http.post(
-          uri,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $jwt',
-          },
-          body: jsonEncode({'token': t, 'platform': _platformLabel(), 'app': 'client'}),
-        );
+        for (int attempt = 0; attempt < 2; attempt++) {
+          try {
+            final res = await http
+                .post(
+                  uri,
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer $jwt',
+                  },
+                  body: jsonEncode({
+                    'token': t,
+                    'platform': _platformLabel(),
+                    'app': 'client',
+                  }),
+                )
+                .timeout(const Duration(seconds: 20));
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              return true;
+            }
+            if (res.statusCode == 401 || res.statusCode == 403) {
+              return false;
+            }
+          } catch (_) {}
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(seconds: 2));
+          }
+        }
+        return false;
       }
 
-      await send(tok, apiBearerToken);
-      debugPrint('BABIFIX FCM: token enregistré côté serveur');
+      final ok = await send(tok, apiBearerToken);
+      if (ok) {
+        debugPrint('BABIFIX FCM: token enregistré côté serveur');
+      }
 
       if (!_refreshListening) {
         _refreshListening = true;

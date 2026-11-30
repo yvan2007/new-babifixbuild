@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../shared/auth_utils.dart';
+import '../../shared/error_utils.dart';
 import '../../shared/social_auth_service.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
@@ -81,12 +82,13 @@ class _LoginScreenState extends State<LoginScreen>
         body: jsonEncode({
           if (isEmail) 'email': identifier else 'username': identifier,
           'password': pass,
+          'app_role': 'prestataire',
         }),
       );
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final role = (data['role'] ?? '').toString().toLowerCase();
-        if (role.isNotEmpty && role != 'prestataire' && role != 'provider') {
+        if (role.isNotEmpty && role != 'prestataire' && role != 'provider' && role != 'admin') {
           if (mounted) {
             _snack('Ce compte est un compte Client. Veuillez utiliser l\'application Babifix Client ou créer un profil prestataire.');
             setState(() => _loading = false);
@@ -104,10 +106,13 @@ class _LoginScreenState extends State<LoginScreen>
         }
       }
       if (mounted) {
+        final parsed = apiErrorMessage(res.body);
         final msg = res.statusCode == 400 || res.statusCode == 401
             ? 'Identifiants incorrects. Vérifiez votre email et mot de passe.'
             : res.statusCode == 403
-            ? 'Compte suspendu. Contactez l\'administrateur.'
+            ? (parsed != null && parsed.isNotEmpty
+                ? parsed
+                : 'Compte suspendu ou non autorisé. Contactez l\'administrateur.')
             : 'Erreur serveur (${res.statusCode}). Réessayez.';
         _snack(msg);
         setState(() => _loading = false);

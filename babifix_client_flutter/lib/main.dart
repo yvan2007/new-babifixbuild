@@ -293,12 +293,8 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
 
               debugPrint('📤 BOOKING BUILDER : provider_id: ${data['provider_id'] ?? "null"}, title: ${data['title']}');
               try {
-                final resp = await http.post(
-                  Uri.parse('${babifixApiBaseUrl()}/api/client/reservations'),
-                  headers: {
-                    'Authorization': 'Bearer $token',
-                    'Content-Type': 'application/json',
-                  },
+                final resp = await BabifixUserStore.authPost(
+                  '/api/client/reservations',
                   body: jsonEncode(data),
                 );
                 debugPrint('📥 BOOKING BUILDER : status: ${resp.statusCode}, body: ${resp.body}');
@@ -307,8 +303,11 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
                   final result = jsonDecode(resp.body);
                   return {'ok': true, 'reference': result['reference']};
                 } else {
-                  final err = jsonDecode(resp.body);
-                  return {'ok': false, 'error': err['error'] ?? resp.body};
+                  final detail = babifixFormatApiErrorBody(resp.body);
+                  return {
+                    'ok': false,
+                    'error': detail.isNotEmpty ? detail : 'Erreur ${resp.statusCode}',
+                  };
                 }
               } catch (e) {
                 debugPrint('❌ BOOKING BUILDER ERROR: $e');
@@ -753,10 +752,12 @@ class _ClientHomePageState extends State<ClientHomePage>
     final t = authToken;
     if (t == null || t.isEmpty) return;
     try {
-      final res = await http.get(
-        Uri.parse('${babifixApiBaseUrl()}/api/messages/unread-total'),
-        headers: {'Authorization': 'Bearer $t'},
-      );
+      final res = await http
+          .get(
+            Uri.parse('${babifixApiBaseUrl()}/api/messages/unread-total'),
+            headers: {'Authorization': 'Bearer $t'},
+          )
+          .timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final n = jsonInt(data['total']);

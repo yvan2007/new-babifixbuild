@@ -1036,13 +1036,12 @@ def _conversation_unread_for_user(conv: Conversation, uid: int) -> int:
 
 
 def _unread_messages_total_for_user(uid: int) -> int:
-    conv_ids = Conversation.objects.filter(
-        Q(client_id=uid) | Q(prestataire_id=uid)
-    ).values_list("id", flat=True)
     return (
-        Message.objects.filter(conversation_id__in=conv_ids)
+        Message.objects.filter(
+            Q(conversation__client_id=uid) | Q(conversation__prestataire_id=uid),
+            lu=False,
+        )
         .exclude(sender_id=uid)
-        .filter(lu=False)
         .count()
     )
 
@@ -7749,16 +7748,21 @@ def api_prestataire_me(request):
         | Q(prestataire=prov.nom)
     )
     from datetime import timedelta
+    from django.db.models import Count, Sum
+
     month_ago = timezone.now() - timedelta(days=30)
     monthly_payments = Payment.objects.filter(
         prestataire=prov.nom, created_at__gte=month_ago
     )
-    # « Gains » = ce que le prestataire touche réellement = NET (brut − commission
-    # BABIFIX). Doit correspondre EXACTEMENT au net de l'écran « Mes gains » et au
-    # wallet (sinon les chiffres ne coïncident pas).
-    pay_sum = Decimal("0")
-    for pay in monthly_payments:
-        pay_sum += _safe_decimal(pay.montant) - _safe_decimal(pay.commission)
+    # « Gains » = ce que le prestataire touche réellement = NET (brut - commission
+    # BABIFIX). Agregation SQL directe pour eviter la boucle Python.
+    pay_agg = monthly_payments.aggregate(
+        gross=Sum("montant"),
+        comm=Sum("commission"),
+        cnt=Count("id"),
+    )
+    pay_sum = _safe_decimal(pay_agg.get("gross")) - _safe_decimal(pay_agg.get("comm"))
+    monthly_payments_count = int(pay_agg.get("cnt") or 0)
     cat = prov.category
 
     # ── Fiabilité + avertissement anti-contournement (Phase 5) ──────────────
@@ -7914,12 +7918,55 @@ def api_prestataire_me(request):
                 ).count(),
                 "prestations_terminees": qs.filter(statut="Terminee").count(),
                 "chiffre_paiements": int(pay_sum),
-                "nb_paiements": monthly_payments.count(),
+                "nb_paiements": monthly_payments_count,
             },
             "fiabilite": _fiabilite,
             "unread_chat_messages": _unread_messages_total_for_user(uid),
         }
     )
+
+
+def _ensure_social_profile_entity(user, profile: UserProfile, display_name: str) -> None:
+    """Garantit l'existence de la fiche Client ou Provider associee au compte social."""
+    if profile.role == UserProfile.Role.PRESTATAIRE:
+        Provider.objects.get_or_create(
+            user=user,
+            defaults={
+                "nom": (display_name or user.username)[:120],
+                "specialite": "",
+                "ville": "Abidjan",
+                "statut": Provider.Status.PENDING,
+                "kyc_status": "not_submitted",
+            },
+        )
+    elif profile.role == UserProfile.Role.CLIENT:
+        Client.objects.get_or_create(
+            email=user.email or user.username,
+            defaults={"nom": (user.first_name or display_name or user.username)[:120], "ville": "Abidjan"},
+        )
+
+
+def _check_expected_app_role_and_active(profile: UserProfile | None, expected_role: str) -> JsonResponse | None:
+    """Refuse un compte desactive ou connecte depuis la mauvaise app mobile."""
+    if not profile or not profile.active:
+        return JsonResponse({"error": "account_disabled"}, status=403)
+    req_role = (expected_role or "").strip().lower()
+    if (
+        req_role in (UserProfile.Role.CLIENT, UserProfile.Role.PRESTATAIRE)
+        and profile.role != req_role
+        and profile.role != UserProfile.Role.ADMIN
+    ):
+        label = "Prestataire" if profile.role == UserProfile.Role.PRESTATAIRE else "Client"
+        target_app = "Babifix Pro" if profile.role == UserProfile.Role.PRESTATAIRE else "BABIFIX Client"
+        return JsonResponse(
+            {
+                "error": "wrong_app_role",
+                "account_role": profile.role,
+                "message": f"Ce compte est enregistré comme {label}. Utilisez l'application {target_app}.",
+            },
+            status=403,
+        )
+    return None
 
 
 @csrf_exempt
@@ -8010,6 +8057,10 @@ def api_auth_login(request):
     profile = UserProfile.objects.filter(user=user, active=True).first()
     if not profile:
         return JsonResponse({"error": "user_role_not_found"}, status=403)
+    expected_role = str(payload.get("app_role") or payload.get("expected_role") or "").strip().lower()
+    role_err = _check_expected_app_role_and_active(profile, expected_role)
+    if role_err is not None:
+        return role_err
     token = create_token(user.id, profile.role)
     refresh = create_refresh_token(user.id, profile.role)
     # Mémoriser la dernière connexion (utile pour audits / detection compromise).
@@ -8360,32 +8411,10 @@ def api_auth_google(request):
         user=user,
         defaults={"role": role, "active": True, "email_verified": True},
     )
-    if requested_role and profile.role != role and profile.role != UserProfile.Role.ADMIN:
-        label = "Prestataire" if profile.role == UserProfile.Role.PRESTATAIRE else "Client"
-        return JsonResponse(
-            {
-                "error": "wrong_app_role",
-                "account_role": profile.role,
-                "message": f"Ce compte Google est deja enregistre comme {label}. Utilisez l'application adaptee.",
-            },
-            status=403,
-        )
-    if profile.role == UserProfile.Role.PRESTATAIRE:
-        Provider.objects.get_or_create(
-            user=user,
-            defaults={
-                "nom": name[:120] or user.username,
-                "specialite": "",
-                "ville": "Abidjan",
-                "statut": Provider.Status.PENDING,
-                "kyc_status": "not_submitted",
-            },
-        )
-    elif profile.role == UserProfile.Role.CLIENT:
-        Client.objects.get_or_create(
-            email=user.email or user.username,
-            defaults={"nom": (user.first_name or user.username)[:120], "ville": "Abidjan"},
-        )
+    role_err = _check_expected_app_role_and_active(profile, requested_role)
+    if role_err is not None:
+        return role_err
+    _ensure_social_profile_entity(user, profile, name)
     token = create_token(user.id, profile.role)
     refresh = create_refresh_token(user.id, profile.role)
     return JsonResponse(
@@ -8426,9 +8455,12 @@ def api_auth_apple(request):
     identity_token = str(
         payload.get("identity_token") or payload.get("identityToken") or ""
     ).strip()
-    role = str(payload.get("role") or UserProfile.Role.CLIENT).strip()
-    if role not in (UserProfile.Role.CLIENT, UserProfile.Role.PRESTATAIRE):
-        role = UserProfile.Role.CLIENT
+    requested_role = str(payload.get("role") or "").strip()
+    role = (
+        requested_role
+        if requested_role in (UserProfile.Role.CLIENT, UserProfile.Role.PRESTATAIRE)
+        else UserProfile.Role.CLIENT
+    )
 
     if not (
         settings.APPLE_BUNDLE_ID
@@ -8499,6 +8531,10 @@ def api_auth_apple(request):
         user=user,
         defaults={"role": role, "active": True, "email_verified": True},
     )
+    role_err = _check_expected_app_role_and_active(profile, requested_role)
+    if role_err is not None:
+        return role_err
+    _ensure_social_profile_entity(user, profile, full_name)
     token = create_token(user.id, profile.role)
     refresh = create_refresh_token(user.id, profile.role)
     return JsonResponse(

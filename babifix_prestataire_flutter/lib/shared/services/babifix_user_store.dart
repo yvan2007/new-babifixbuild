@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_fcm.dart';
+import '../auth_utils.dart';
+import '../error_utils.dart';
 import '../social_auth_service.dart';
 
 /// Profil local + session API Django BABIFIX.
@@ -17,6 +19,7 @@ class BabifixUserStore {
   static const _kSession = 'babifix_session_logged_in';
   static const _kApiToken = 'babifix_api_token';
   static const _kRefreshToken = 'babifix_refresh_token';
+  static const _kRole = 'babifix_pro_account_role';
   static const _kName = 'babifix_profile_name';
   static const _kEmail = 'babifix_profile_email';
   static const _kPhone = 'babifix_profile_phone';
@@ -25,10 +28,52 @@ class BabifixUserStore {
 
   static final FlutterSecureStorage _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
   );
 
   static Future<String?> getApiToken() async {
     return _secureStorage.read(key: _kApiToken);
+  }
+
+  /// Extrait le role depuis un JWT (`.`) ou un jeton Django signing (`:`).
+  static String extractTokenRole(String? token) => extractBabifixTokenRole(token);
+
+  static Future<void> _saveAccountRole(String? role) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = (role ?? '').trim().toLowerCase();
+    if (clean.isEmpty) {
+      await prefs.remove(_kRole);
+    } else {
+      await prefs.setString(_kRole, clean);
+    }
+  }
+
+  static Future<void> _purgeIfSessionRejected(http.Response res) async {
+    if (res.statusCode == 401) {
+      await _saveApiToken(null);
+      await _saveRefreshToken(null);
+      await _saveAccountRole(null);
+      await _setSession(false);
+      return;
+    }
+    if (res.statusCode != 403) return;
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        final code = '${decoded['error'] ?? ''}'.trim().toLowerCase();
+        if (code == 'forbidden_role' ||
+            code == 'wrong_app_role' ||
+            code == 'account_disabled' ||
+            code == 'role_forbidden') {
+          await _saveApiToken(null);
+          await _saveRefreshToken(null);
+          await _saveAccountRole(null);
+          await _setSession(false);
+        }
+      }
+    } catch (_) {}
   }
 
   static Future<void> _saveApiToken(String? token) async {
@@ -104,6 +149,7 @@ class BabifixUserStore {
         ).timeout(_kTimeout);
       }
     }
+    await _purgeIfSessionRejected(res);
     return res;
   }
 
@@ -135,14 +181,33 @@ class BabifixUserStore {
             .timeout(_kTimeout);
       }
     }
+    await _purgeIfSessionRejected(res);
     return res;
   }
 
   static Future<bool> isLoggedIn() async {
     final p = await SharedPreferences.getInstance();
-    if (!(p.getBool(_kSession) ?? false)) return false;
     final token = await getApiToken();
-    return token != null && token.isNotEmpty;
+    if (!(p.getBool(_kSession) ?? false)) {
+      if (token != null && token.isNotEmpty) {
+        await _saveApiToken(null);
+        await _saveRefreshToken(null);
+      }
+      return false;
+    }
+    if (token == null || token.isEmpty) return false;
+    final extracted = extractTokenRole(token);
+    final role = extracted.isNotEmpty
+        ? extracted
+        : (p.getString(_kRole) ?? '').trim().toLowerCase();
+    if (role.isNotEmpty && role != 'prestataire' && role != 'provider' && role != 'admin') {
+      await _saveApiToken(null);
+      await _saveRefreshToken(null);
+      await _saveAccountRole(null);
+      await p.setBool(_kSession, false);
+      return false;
+    }
+    return true;
   }
 
   static Future<void> _setSession(bool v) async {
@@ -222,6 +287,7 @@ class BabifixUserStore {
         final token = (data['token'] ?? data['access']) as String?;
         if (token != null && token.isNotEmpty) {
           await _saveApiToken(token);
+          await _saveAccountRole('prestataire');
           await saveProfile(
             name: name.trim(),
             email: email.trim(),
@@ -233,6 +299,8 @@ class BabifixUserStore {
         }
       }
       try {
+        final parsed = apiErrorMessage(res.body);
+        if (parsed != null && parsed.isNotEmpty) return parsed;
         final err = jsonDecode(res.body) as Map<String, dynamic>;
         return '${err['error'] ?? 'Erreur inscription'}';
       } catch (_) {
@@ -250,7 +318,11 @@ class BabifixUserStore {
       final res = await http.post(
         uri,
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'username': key, 'password': password}),
+        body: jsonEncode({
+          'username': key,
+          'password': password,
+          'app_role': 'prestataire',
+        }),
       ).timeout(_kTimeout);
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -258,8 +330,16 @@ class BabifixUserStore {
         final refreshToken = data['refresh'] as String?;
         final username = data['username'] as String? ?? key;
         if (token != null && token.isNotEmpty) {
+          final role = (data['role'] ?? extractTokenRole(token)).toString().trim().toLowerCase();
+          if (role.isNotEmpty &&
+              role != 'prestataire' &&
+              role != 'provider' &&
+              role != 'admin') {
+            return 'Ce compte est un compte Client. Utilisez l\'application BABIFIX Client.';
+          }
           await _saveApiToken(token);
           if (refreshToken != null) await _saveRefreshToken(refreshToken);
+          await _saveAccountRole(role.isNotEmpty ? role : 'prestataire');
           await saveProfile(name: username, email: email.trim());
           await _setSession(true);
           await BabifixFcm.registerTokenWithBackend(token);
@@ -269,6 +349,11 @@ class BabifixUserStore {
       }
       if (res.statusCode == 400 || res.statusCode == 401) {
         return 'Identifiant ou mot de passe incorrect.';
+      }
+      if (res.statusCode == 403) {
+        final parsed = apiErrorMessage(res.body);
+        if (parsed != null && parsed.isNotEmpty) return parsed;
+        return 'Compte suspendu ou non autorisé. Contactez l\'administrateur.';
       }
       if (res.statusCode == 429) {
         return 'Trop de tentatives. Réessayez dans quelques minutes.';
@@ -288,14 +373,17 @@ class BabifixUserStore {
     if (token == null || token.isEmpty) {
       return 'Connexion Google acceptee mais session manquante.';
     }
-    final role = result.role.trim().toLowerCase();
-    if (role.isNotEmpty && role != 'prestataire' && role != 'admin') {
+    final role = (result.role.isNotEmpty ? result.role : extractTokenRole(token))
+        .trim()
+        .toLowerCase();
+    if (role.isNotEmpty && role != 'prestataire' && role != 'provider' && role != 'admin') {
       return 'Ce compte Google est un compte Client. Utilisez l\'app Client.';
     }
     await _saveApiToken(token);
     if (result.refreshToken != null && result.refreshToken!.isNotEmpty) {
       await _saveRefreshToken(result.refreshToken);
     }
+    await _saveAccountRole(role.isNotEmpty ? role : 'prestataire');
     await saveProfile(name: result.name ?? '', email: result.email ?? '');
     await _setSession(true);
     BabifixFcm.registerTokenWithBackend(token).catchError((_) {});
@@ -311,10 +399,17 @@ class BabifixUserStore {
     if (token == null || token.isEmpty) {
       return 'Connexion Apple acceptee mais session manquante.';
     }
+    final role = (result.role.isNotEmpty ? result.role : extractTokenRole(token))
+        .trim()
+        .toLowerCase();
+    if (role.isNotEmpty && role != 'prestataire' && role != 'provider' && role != 'admin') {
+      return 'Ce compte Apple est un compte Client. Utilisez l\'app Client.';
+    }
     await _saveApiToken(token);
     if (result.refreshToken != null && result.refreshToken!.isNotEmpty) {
       await _saveRefreshToken(result.refreshToken);
     }
+    await _saveAccountRole(role.isNotEmpty ? role : 'prestataire');
     await saveProfile(name: result.name ?? '', email: result.email ?? '');
     await _setSession(true);
     BabifixFcm.registerTokenWithBackend(token).catchError((_) {});
@@ -324,6 +419,7 @@ class BabifixUserStore {
   static Future<void> socialDemoLogin() async {
     await _saveApiToken(null);
     await _saveRefreshToken(null);
+    await _saveAccountRole(null);
     await saveProfile(name: '', email: '');
     await _setSession(false);
   }
@@ -331,6 +427,7 @@ class BabifixUserStore {
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kSession, false);
+    await prefs.remove(_kRole);
     await prefs.remove(_kApiToken);
     await prefs.remove(_kRefreshToken);
     await prefs.remove(_kName);

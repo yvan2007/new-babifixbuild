@@ -742,6 +742,14 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
       final res = await babifixAuthGet(
         '${babifixApiBaseUrl()}/api/prestataire/requests',
       ).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        final stillHasToken = await readStoredApiToken();
+        if ((stillHasToken == null || stillHasToken.isEmpty) && mounted) {
+          _proPollTimer?.cancel();
+          setState(() => current = 'landing');
+        }
+        return;
+      }
       if (res.statusCode != 200) return;
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final items = (data['items'] as List? ?? const []);
@@ -816,7 +824,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
     try {
       final res = await babifixAuthGet(
         '${babifixApiBaseUrl()}/api/messages/unread-total',
-      );
+      ).timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final n = jsonInt(data['total']);
@@ -828,7 +836,17 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
 
   Future<void> _bootstrapSession() async {
     final t = await readStoredApiToken();
-    if (t == null || t.isEmpty) {
+    final tokenRole = extractBabifixTokenRole(t);
+    if (t == null ||
+        t.isEmpty ||
+        (tokenRole.isNotEmpty &&
+            tokenRole != 'prestataire' &&
+            tokenRole != 'provider' &&
+            tokenRole != 'admin')) {
+      if (t != null && t.isNotEmpty) {
+        await writeStoredApiToken(null);
+        await writeStoredRefreshToken(null);
+      }
       final prefs = await SharedPreferences.getInstance();
       final seenOnboarding = prefs.getBool(_onboardingKey) ?? false;
       if (mounted) setState(() => current = seenOnboarding ? 'landing' : 'onboarding');

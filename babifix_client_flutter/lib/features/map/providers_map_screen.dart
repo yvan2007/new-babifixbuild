@@ -468,12 +468,18 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
           : '$base/api/public/providers/';
     }
     try {
-      final res = await http.get(
-        Uri.parse(url),
-        headers: {if (useAuth) 'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 12));
+      var res = useAuth
+          ? await BabifixUserStore.authGet(url).timeout(const Duration(seconds: 12))
+          : await http.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
+      if (useAuth && (res.statusCode == 401 || res.statusCode == 403)) {
+        final fallbackUrl = _hasExactUserPosition
+            ? '$base/api/public/providers/?lat=${_myPosition!.latitude}'
+                '&lon=${_myPosition!.longitude}&radius=${_radiusKm.round()}'
+            : '$base/api/public/providers/';
+        res = await http.get(Uri.parse(fallbackUrl)).timeout(const Duration(seconds: 12));
+      }
       if (res.statusCode != 200) {
-        setState(() { _loading = false; });
+        if (mounted) setState(() { _loading = false; });
         return;
       }
       final data = jsonDecode(res.body);

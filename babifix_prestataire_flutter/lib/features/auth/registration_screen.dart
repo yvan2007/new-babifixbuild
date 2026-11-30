@@ -2231,11 +2231,22 @@ class _RegistrationScreenState extends State<RegistrationScreen>
             final loginRes = await http.post(
               Uri.parse('$base/api/auth/login'),
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'username': username, 'password': password}),
+              body: jsonEncode({
+                'username': username,
+                'password': password,
+                'app_role': 'prestataire',
+              }),
             );
             debugPrint('BABIFIX REG: login status=${loginRes.statusCode}');
             if (loginRes.statusCode == 200) {
               final d = jsonDecode(loginRes.body) as Map<String, dynamic>;
+              final rRole = (d['role'] ?? '').toString().trim().toLowerCase();
+              if (rRole.isNotEmpty &&
+                  rRole != 'prestataire' &&
+                  rRole != 'provider' &&
+                  rRole != 'admin') {
+                return null;
+              }
               final t = (d['token'] ?? d['access']) as String?;
               final r = d['refresh'] as String?;
               if (r != null && r.isNotEmpty) await writeStoredRefreshToken(r);

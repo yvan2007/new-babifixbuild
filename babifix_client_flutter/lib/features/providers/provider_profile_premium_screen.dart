@@ -122,10 +122,10 @@ class _ProviderProfilePremiumScreenState
         // (règle métier : aucun SMS ni appel sans commande acceptée).
         if (token != null && token.isNotEmpty) {
           try {
-            final resResp = await http.get(
-              Uri.parse('${babifixApiBaseUrl()}/api/client/reservations'),
-              headers: headers,
-            ).timeout(const Duration(seconds: 6));
+            final resResp = await BabifixUserStore.authGet(
+              '${babifixApiBaseUrl()}/api/client/reservations/list',
+              extraHeaders: const {'Accept': 'application/json'},
+            ).timeout(const Duration(seconds: 10));
             if (resResp.statusCode == 200) {
               final rj = jsonDecode(resResp.body);
               final items = ((rj['items'] ?? rj['reservations'] ?? []) as List)
