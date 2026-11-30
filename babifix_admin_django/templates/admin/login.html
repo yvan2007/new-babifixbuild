@@ -123,6 +123,13 @@
     .field input.has-eye {
       padding-right: 46px;
     }
+    .field input::-ms-reveal,
+    .field input::-ms-clear {
+      display: none;
+    }
+    .eye-btn svg[hidden] {
+      display: none !important;
+    }
     .field input:focus {
       border-color: var(--border-focus);
       box-shadow: 0 0 0 3px rgba(11, 27, 52, 0.08);
