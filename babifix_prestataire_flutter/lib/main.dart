@@ -835,7 +835,10 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
 
 
   Future<void> _bootstrapSession() async {
-    final t = await readStoredApiToken();
+    var t = await readStoredApiToken();
+    if (t == null || t.isEmpty) {
+      t = await babifixRefreshAccessToken();
+    }
     final tokenRole = extractBabifixTokenRole(t);
     if (t == null ||
         t.isEmpty ||
@@ -844,8 +847,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
             tokenRole != 'provider' &&
             tokenRole != 'admin')) {
       if (t != null && t.isNotEmpty) {
-        await writeStoredApiToken(null);
-        await writeStoredRefreshToken(null);
+        await clearStoredSessionTokens();
       }
       final prefs = await SharedPreferences.getInstance();
       final seenOnboarding = prefs.getBool(_onboardingKey) ?? false;
@@ -857,7 +859,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         '${babifixApiBaseUrl()}/api/prestataire/me',
       ).timeout(const Duration(seconds: 60));
       if (res.statusCode == 404) {
-        await writeStoredApiToken(null);
+        await clearStoredSessionTokens();
         if (mounted) {
           showBabifixToast(
             context,
@@ -869,26 +871,30 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         return;
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
-        await writeStoredApiToken(null);
-        if (mounted) {
-          showBabifixToast(
-            context,
-            type: BabifixToastType.warning,
-            message: 'Session expirée. Veuillez vous reconnecter.',
-          );
-          setState(() => current = 'landing');
+        final remaining = await readStoredApiToken();
+        if (remaining == null || remaining.isEmpty) {
+          if (mounted) {
+            showBabifixToast(
+              context,
+              type: BabifixToastType.warning,
+              message: 'Session expirée. Veuillez vous reconnecter.',
+            );
+            setState(() => current = 'landing');
+          }
+          return;
         }
+        // 403 non lie au role/compte : on reste connecte et on affiche le dashboard.
+        if (mounted) setState(() => current = 'dashboard');
+        _attachRealtime(remaining);
         return;
       }
       if (res.statusCode != 200) {
-        if (mounted) {
-          showBabifixToast(
-            context,
-            type: BabifixToastType.error,
-            message: 'Erreur de connexion serveur (${res.statusCode}).',
-          );
-          setState(() => current = 'landing');
-        }
+        // Serveur en reveil (502/503) ou surcharge : ne JAMAIS deconnecter l'utilisateur.
+        if (mounted) setState(() => current = 'dashboard');
+        _attachRealtime(t);
+        Future.delayed(const Duration(seconds: 6), () {
+          if (mounted && current == 'dashboard') _bootstrapSession();
+        });
         return;
       }
       final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -967,7 +973,9 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
       }
       _attachRealtime(t);
     } catch (_) {
-      if (mounted) setState(() => current = 'landing');
+      // Erreur reseau ou timeout cold start Render : conserver la session locale.
+      if (mounted) setState(() => current = 'dashboard');
+      _attachRealtime(t);
     }
   }
 
@@ -1533,7 +1541,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         onPaletteChanged: widget.onPaletteChanged,
          onLogout: () async {
           await BabifixLiveKitService.uninit();
-          await writeStoredApiToken(null);
+          await clearStoredSessionTokens();
           _navHistory.clear();
           if (mounted) setState(() => current = 'landing');
         },

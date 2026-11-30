@@ -134,7 +134,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         providerSpecialite: p['specialite'] as String?,
         providerId: widget.providerId,
         onConfirm: (data) async {
-          final token = await BabifixUserStore.getApiToken();
+          final token = await BabifixUserStore.ensureValidApiToken();
           if (token == null || token.isEmpty) {
             return {'ok': false, 'error': 'Non connecté'};
           }

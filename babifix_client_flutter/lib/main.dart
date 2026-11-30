@@ -193,6 +193,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
   bool hasSeenOnboarding = false;
   bool _prefsLoaded = false;
   final _routerRefresh = ValueNotifier<int>(0);
+  GoRouter? _router;
 
   static const _kPaletteKey = 'client_palette';
   static const _kOnboardingKey = 'client_onboarding_done';
@@ -262,7 +263,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
     if (!_prefsLoaded) {
       return const BabifixSplashScreen();
     }
-    final router = createBabifixClientRouter(
+    _router ??= createBabifixClientRouter(
       hasSeenOnboarding: hasSeenOnboarding,
       refreshListenable: _routerRefresh,
       onboardingBuilder: (_) => OnboardingScreen(onDone: _onOnboardingDone),
@@ -288,7 +289,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
                       'Maintenance en cours : les nouvelles reservations sont temporairement desactivees.',
                 };
               }
-              final token = await BabifixUserStore.getApiToken();
+              final token = await BabifixUserStore.ensureValidApiToken();
               if (token == null) return {'ok': false, 'error': 'Non connecté'};
 
               debugPrint('📤 BOOKING BUILDER : provider_id: ${data['provider_id'] ?? "null"}, title: ${data['title']}');
@@ -325,13 +326,28 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
       messagesBuilder: (_) => MessagesScreen(apiBase: babifixApiBaseUrl()),
       chatRoomBuilder: (_, pid) =>
           ChatRoomScreen(name: 'Chat', peerUserId: int.tryParse(pid)),
-      editProfileBuilder: (_) => EditProfileScreen(
-        initialName: '',
-        initialEmail: '',
-        initialPhone: '',
-        initialAddress: '',
-        initialAvatarBytes: null,
-        onSaved: () {},
+      editProfileBuilder: (ctx) => FutureBuilder<bool>(
+        future: BabifixUserStore.isLoggedIn(),
+        builder: (fCtx, snap) {
+          if (!snap.hasData) {
+            return const Scaffold(
+              body: Center(child: BabifixRingLoader.cyan(size: 28)),
+            );
+          }
+          if (snap.data != true) {
+            return AuthScreen(
+              onAuthSuccess: () => fCtx.go(BabifixRoutes.home),
+            );
+          }
+          return EditProfileScreen(
+            initialName: '',
+            initialEmail: '',
+            initialPhone: '',
+            initialAddress: '',
+            initialAvatarBytes: null,
+            onSaved: () => fCtx.pop(),
+          );
+        },
       ),
       devisDetailBuilder: (_, ref) =>
           DevisKanbanScreen(reservationReference: ref),
@@ -341,7 +357,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
       debugShowCheckedModeBanner: false,
       title: 'BABIFIX',
       theme: _themeForMode(paletteMode),
-      routerConfig: router,
+      routerConfig: _router!,
     );
   }
 }
@@ -1024,19 +1040,30 @@ class _ClientHomePageState extends State<ClientHomePage>
 
   Future<void> _loadProfile() async {
     final logged = await BabifixUserStore.isLoggedIn();
+    if (!logged) {
+      if (!mounted) return;
+      setState(() {
+        sessionLoggedIn = false;
+        authToken = null;
+        profileName = '';
+        profileEmail = '';
+        profilePhone = '';
+        profileAddress = '';
+        profileAvatarBytes = null;
+      });
+      return;
+    }
     // Récupère nom/téléphone réels du serveur (corrige le nom = email hérité,
     // et remonte le téléphone saisi à l'inscription). Sans réseau : valeurs locales.
-    if (logged) {
-      await BabifixUserStore.hydrateProfileFromServer();
-    }
+    await BabifixUserStore.hydrateProfileFromServer();
     final m = await BabifixUserStore.loadProfile();
     final av = await BabifixUserStore.loadAvatarBytes();
+    final tok = await BabifixUserStore.getApiToken();
     if (!mounted) return;
     setState(() {
-      sessionLoggedIn = logged;
-      profileName = (m['name'] ?? '').trim().isEmpty
-          ? 'Invite'
-          : (m['name'] ?? '').trim();
+      sessionLoggedIn = true;
+      authToken = tok;
+      profileName = (m['name'] ?? '').trim();
       profileEmail = (m['email'] ?? '').trim();
       profilePhone = (m['phone'] ?? '').trim();
       profileAddress = (m['address'] ?? '').trim();
@@ -6535,6 +6562,94 @@ class _ClientHomePageState extends State<ClientHomePage>
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
               physics: const AlwaysScrollableScrollPhysics(),
               children: [
+                if (!sessionLoggedIn)
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      color: _isLight ? Colors.white : const Color(0xFF0B1B34),
+                      border: Border.all(
+                        color: _isLight
+                            ? BabifixDesign.cyan.withValues(alpha: 0.45)
+                            : Colors.white.withValues(alpha: 0.12),
+                        width: _isLight ? 1.5 : 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 56,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _isLight
+                                    ? BabifixDesign.cyan.withValues(alpha: 0.14)
+                                    : const Color(0xFF1B4B7C),
+                              ),
+                              child: Icon(
+                                Icons.person_outline_rounded,
+                                size: 28,
+                                color: _isLight ? BabifixDesign.navy : Colors.white,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Espace client BABIFIX',
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w800,
+                                      color: _isLight
+                                          ? BabifixDesign.navy
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Connectez-vous ou créez un compte pour réserver et gérer vos informations.',
+                                    style: TextStyle(
+                                      color: _isLight
+                                          ? const Color(0xFF475569)
+                                          : Colors.white.withValues(alpha: 0.78),
+                                      fontSize: 12.5,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: _openAuth,
+                            icon: const Icon(Icons.login_rounded, size: 18),
+                            label: const Text(
+                              'Se connecter / Créer un compte',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: BabifixDesign.navy,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
                 // ── Hero card profil · adaptée au thème (Blanc / Clair / Bleu BABIFIX) ──
                 Container(
                   padding: const EdgeInsets.fromLTRB(20, 22, 16, 20),
@@ -6960,76 +7075,78 @@ class _ClientHomePageState extends State<ClientHomePage>
                     ],
                   ),
                 ),
-                // ── Section : Mon Compte ─────────────────────────────
-                const SizedBox(height: 20),
-                _SectionLabel(label: 'MON COMPTE', icon: Icons.person_rounded, color: BabifixDesign.cyan, isLight: _isLight),
-                const SizedBox(height: 8),
-                _PremiumActionTile(
-                  icon: Icons.person_outline_rounded,
-                  title: 'Modifier le profil',
-                  subtitle: 'Photo, nom, coordonnees',
-                  onTap: _openEditProfile,
-                ),
-                const SizedBox(height: 8),
-                _PremiumActionTile(
-                  icon: Icons.location_on_outlined,
-                  title: 'Mes adresses',
-                  subtitle: 'Maison, bureau… pour réserver au bon endroit',
-                  onTap: () async {
-                    if (!await _ensureAuthOrPrompt('gérer vos adresses')) {
-                      return;
-                    }
-                    if (!mounted) return;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const MyAddressesScreen(),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
-                _PremiumActionTile(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  title: 'Messages',
-                  subtitle: 'Échanger avec vos prestataires',
-                  onTap: _openMessages,
-                ),
-                const SizedBox(height: 8),
-                _PremiumActionTile(
-                  icon: Icons.emoji_events_rounded,
-                  title: 'Mon Programme',
-                  subtitle: 'Fidélité, garanties & parrainage',
-                  onTap: () async {
-                    if (!await _ensureAuthOrPrompt(
-                        'accéder à votre programme de fidélité')) {
-                      return;
-                    }
-                    if (!mounted) return;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => FideliteScreen(isLight: _isLight),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
-                _PremiumActionTile(
-                  icon: Icons.gavel_rounded,
-                  title: 'Mes litiges',
-                  subtitle: 'Suivre l\'état de vos signalements',
-                  onTap: () async {
-                    if (!await _ensureAuthOrPrompt('voir vos litiges')) return;
-                    if (!mounted) return;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const MyDisputesScreen(),
-                      ),
-                    );
-                  },
-                ),
+                if (sessionLoggedIn) ...[
+                  // ── Section : Mon Compte ─────────────────────────────
+                  const SizedBox(height: 20),
+                  _SectionLabel(label: 'MON COMPTE', icon: Icons.person_rounded, color: BabifixDesign.cyan, isLight: _isLight),
+                  const SizedBox(height: 8),
+                  _PremiumActionTile(
+                    icon: Icons.person_outline_rounded,
+                    title: 'Modifier le profil',
+                    subtitle: 'Photo, nom, coordonnees',
+                    onTap: _openEditProfile,
+                  ),
+                  const SizedBox(height: 8),
+                  _PremiumActionTile(
+                    icon: Icons.location_on_outlined,
+                    title: 'Mes adresses',
+                    subtitle: 'Maison, bureau… pour réserver au bon endroit',
+                    onTap: () async {
+                      if (!await _ensureAuthOrPrompt('gérer vos adresses')) {
+                        return;
+                      }
+                      if (!mounted) return;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MyAddressesScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  _PremiumActionTile(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    title: 'Messages',
+                    subtitle: 'Échanger avec vos prestataires',
+                    onTap: _openMessages,
+                  ),
+                  const SizedBox(height: 8),
+                  _PremiumActionTile(
+                    icon: Icons.emoji_events_rounded,
+                    title: 'Mon Programme',
+                    subtitle: 'Fidélité, garanties & parrainage',
+                    onTap: () async {
+                      if (!await _ensureAuthOrPrompt(
+                          'accéder à votre programme de fidélité')) {
+                        return;
+                      }
+                      if (!mounted) return;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => FideliteScreen(isLight: _isLight),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  _PremiumActionTile(
+                    icon: Icons.gavel_rounded,
+                    title: 'Mes litiges',
+                    subtitle: 'Suivre l\'état de vos signalements',
+                    onTap: () async {
+                      if (!await _ensureAuthOrPrompt('voir vos litiges')) return;
+                      if (!mounted) return;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MyDisputesScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ],
 
                 // ── Section : Preferences ─────────────────────────────
                 const SizedBox(height: 20),
@@ -7716,9 +7833,18 @@ class _ClientHomePageState extends State<ClientHomePage>
       final uri = Uri.parse('$base/api/client/home').replace(queryParameters: params.isNotEmpty ? params : null);
       final res = await BabifixUserStore.authGet(uri.toString());
       if (res.statusCode == 401 || res.statusCode == 403) {
-        authToken = null;
-        await BabifixUserStore.socialDemoLogin();
-        if (mounted) setState(() { sessionLoggedIn = false; loadingRemote = false; });
+        final stillLogged = await BabifixUserStore.isLoggedIn();
+        if (!stillLogged) {
+          authToken = null;
+          if (mounted) {
+            setState(() {
+              sessionLoggedIn = false;
+              loadingRemote = false;
+            });
+          }
+        } else if (mounted) {
+          setState(() => loadingRemote = false);
+        }
         return;
       }
       if (res.statusCode != 200) {
@@ -8122,7 +8248,7 @@ class _ClientHomePageState extends State<ClientHomePage>
       return false;
     }
     // Refresh token before request to avoid invalid_token
-    final freshToken = await BabifixUserStore.getApiToken();
+    final freshToken = await BabifixUserStore.ensureValidApiToken();
     if (freshToken == null || freshToken.isEmpty) {
       if (!mounted) return false;
       // Dialog premium avec 2 choix : Se connecter / Continuer à visiter.
@@ -8199,8 +8325,14 @@ class _ClientHomePageState extends State<ClientHomePage>
       final rawPhotos = flowData['photo_attachments'];
       if (rawPhotos is List) {
         for (final e in rawPhotos) {
-          if (e is String && e.startsWith('data:image/')) {
-            photoAttachments.add(e);
+          if (e is String) {
+            final s = e.trim();
+            if (s.startsWith('data:image/') ||
+                s.startsWith('http://') ||
+                s.startsWith('https://') ||
+                s.startsWith('/media/')) {
+              photoAttachments.add(s);
+            }
           }
         }
       }
@@ -10508,13 +10640,14 @@ class _ClientHomePageState extends State<ClientHomePage>
         builder: (ctx) => AuthScreen(
           onAuthSuccess: () async {
             Navigator.of(ctx).pop();
-            authToken = await BabifixUserStore.getApiToken();
+            final fresh = await BabifixUserStore.ensureValidApiToken();
+            authToken = fresh;
             if (mounted) {
+              setState(() => sessionLoggedIn = fresh != null && fresh.isNotEmpty);
+              await _loadProfile();
               await _loadRemoteData();
               await _refreshUnreadChat();
               await _attachClientRealtime();
-              await _loadProfile();
-              setState(() => sessionLoggedIn = true);
             }
           },
         ),
@@ -10553,14 +10686,14 @@ class _ClientHomePageState extends State<ClientHomePage>
   /// Retourne `true` si l'utilisateur est connecté (ou vient de l'être),
   /// `false` s'il préfère continuer à visiter.
   Future<bool> _ensureAuthOrPrompt(String action) async {
-    final token = await BabifixUserStore.getApiToken();
+    final token = await BabifixUserStore.ensureValidApiToken();
     if (token != null && token.isNotEmpty) return true;
     if (!mounted) return false;
     final wantLogin = await promptLoginRequired(context, action: action);
     if (!mounted || !wantLogin) return false;
     setState(() => navIndex = 4);
     await _openAuth();
-    final again = await BabifixUserStore.getApiToken();
+    final again = await BabifixUserStore.ensureValidApiToken();
     return again != null && again.isNotEmpty;
   }
 

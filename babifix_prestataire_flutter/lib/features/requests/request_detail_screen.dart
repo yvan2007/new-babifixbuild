@@ -18,6 +18,7 @@ import '../../shared/widgets/babifix_snackbar.dart';
 import '../../shared/widgets/payment_method_logo.dart';
 import '../../shared/widgets/babifix_mini_map.dart';
 import '../../shared/widgets/babifix_voice_note.dart';
+import '../../shared/widgets/inline_problem_video_player.dart';
 import '../call/call_history_screen.dart';
 import 'client_journal_viewer.dart';
 import 'execution_actions_widget.dart';
@@ -377,12 +378,15 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
   }
 
   Widget? _buildBottomActions(BuildContext context) {
+    final surfaceBg = BabifixDesign.surfaceOf(context);
+    final borderColor = BabifixDesign.borderOf(context);
+    final isLight = Theme.of(context).brightness == Brightness.light;
     if (_sosUnclaimed && _isPending) {
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          border: Border(top: BorderSide(color: Color(0xFFC2410C), width: 2)),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          border: const Border(top: BorderSide(color: Color(0xFFC2410C), width: 2)),
         ),
         child: SafeArea(
           top: false,
@@ -422,13 +426,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     if (_isPending) {
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          border: Border(top: BorderSide(color: Color(0xFF1E293B), width: 1.5)),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          border: Border(top: BorderSide(color: borderColor, width: 1.2)),
           boxShadow: [
             BoxShadow(
-              color: Color(0x33000000),
-              offset: Offset(0, -4),
+              color: Colors.black.withValues(alpha: isLight ? 0.06 : 0.22),
+              offset: const Offset(0, -4),
               blurRadius: 16,
             ),
           ],
@@ -442,7 +446,7 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                 child: OutlinedButton.icon(
                   onPressed: _isSubmitting ? null : () => _decide('refuse'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFEF4444),
+                    foregroundColor: const Color(0xFFDC2626),
                     side: const BorderSide(color: Color(0xFFDC2626), width: 1.2),
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
@@ -495,9 +499,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     if (_isDevisPending) {
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          border: Border(top: BorderSide(color: Color(0xFF1E293B), width: 1.5)),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          border: Border(top: BorderSide(color: borderColor, width: 1.2)),
         ),
         child: SafeArea(
           top: false,
@@ -538,13 +542,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     if (_canStartIntervention) {
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          border: Border(top: BorderSide(color: Color(0xFF1E293B), width: 1.5)),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          border: Border(top: BorderSide(color: borderColor, width: 1.2)),
           boxShadow: [
             BoxShadow(
-              color: Color(0x33000000),
-              offset: Offset(0, -4),
+              color: Colors.black.withValues(alpha: isLight ? 0.06 : 0.22),
+              offset: const Offset(0, -4),
               blurRadius: 16,
             ),
           ],
@@ -587,32 +591,33 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     }
 
     if (_isInProgress) {
+      final greenFg = isLight ? const Color(0xFF15803D) : const Color(0xFF34D399);
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          border: Border(top: BorderSide(color: Color(0xFF1E293B), width: 1.5)),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          border: Border(top: BorderSide(color: borderColor, width: 1.2)),
         ),
         child: SafeArea(
           top: false,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
-              color: const Color(0xFF059669).withValues(alpha: 0.15),
+              color: const Color(0xFF059669).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: const Color(0xFF059669).withValues(alpha: 0.4),
+                color: const Color(0xFF059669).withValues(alpha: 0.35),
               ),
             ),
-            child: const Row(
+            child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.build_circle_rounded, color: Color(0xFF34D399), size: 20),
-                SizedBox(width: 8),
+                Icon(Icons.build_circle_rounded, color: greenFg, size: 20),
+                const SizedBox(width: 8),
                 Text(
                   'Intervention en cours chez le client',
                   style: TextStyle(
-                    color: Color(0xFF34D399),
+                    color: greenFg,
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
                   ),
@@ -630,8 +635,15 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final bottomActions = _buildBottomActions(context);
+    final theme = Theme.of(context);
+    final isLight = theme.brightness == Brightness.light;
+    final scaffoldBg = theme.scaffoldBackgroundColor;
+    final textPrimary = BabifixDesign.textPrimaryOf(context);
+    final textMuted = BabifixDesign.textMutedOf(context);
+    final surfaceBg = BabifixDesign.surfaceOf(context);
+    final borderColor = BabifixDesign.borderOf(context);
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: scaffoldBg,
       bottomNavigationBar: bottomActions == null
           ? null
           : SafeArea(
@@ -642,30 +654,26 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
-            expandedHeight: 200,
-            backgroundColor: BabifixDesign.navy,
+            pinned: true,
+            backgroundColor: isLight ? surfaceBg : scaffoldBg,
+            foregroundColor: textPrimary,
             elevation: 0,
+            scrolledUnderElevation: 0,
             leading: IconButton(
               onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              icon: Icon(Icons.arrow_back, color: textPrimary),
             ),
-            flexibleSpace: FlexibleSpaceBar(
-              titlePadding: const EdgeInsets.only(left: 16, bottom: 16),
-              title: Text(
-                reference,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
-                ),
-              ),
-              background: Container(
-                color: const Color(0xFF0B1B34),
+            title: Text(
+              'Demande $reference',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: textPrimary,
               ),
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 // Status badge
@@ -879,68 +887,13 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                           },
                         ),
                       ],
-                      // Vidéo du problème, filmée par le client (30 s max).
+                      // Vidéo du problème, filmée par le client (lecteur intégré directement visible).
                       if (videoProbleme.isNotEmpty) ...[
                         if (clientMessage.isNotEmpty || audioProbleme.isNotEmpty)
                           const SizedBox(height: 12),
-                        Builder(
-                          builder: (ctx) {
-                            final isLight =
-                                Theme.of(ctx).brightness == Brightness.light;
-                            return InkWell(
-                              onTap: () => launchUrl(
-                                Uri.parse(MediaApi.absolute(videoProbleme)),
-                                mode: LaunchMode.externalApplication,
-                              ),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 10),
-                                decoration: BoxDecoration(
-                                  color: isLight
-                                      ? const Color(0xFFF1F5F9)
-                                      : const Color(0xFF0F1D32),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: isLight
-                                        ? const Color(0xFFCBD5E1)
-                                        : const Color(0xFF38BDF8)
-                                            .withValues(alpha: 0.3),
-                                  ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.videocam_rounded,
-                                      size: 18,
-                                      color: isLight
-                                          ? const Color(0xFF0284C7)
-                                          : const Color(0xFF38BDF8),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        'Vidéo du problème (30 s max)',
-                                        style: TextStyle(
-                                          color: isLight
-                                              ? const Color(0xFF0F172A)
-                                              : const Color(0xFFCBD5E1),
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                    Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 16,
-                                      color: isLight
-                                          ? const Color(0xFF0284C7)
-                                          : const Color(0xFF38BDF8),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
+                        InlineProblemVideoPlayer(
+                          url: MediaApi.absolute(videoProbleme),
+                          title: 'Vidéo du problème',
                         ),
                       ],
                     ],
@@ -1017,26 +970,29 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                   Container(
                     padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF122236),
+                      color: surfaceBg,
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: const Color(0x1A38BDF8)),
+                      border: Border.all(color: borderColor),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
+                        Text(
                           'Montant estimé',
                           style: TextStyle(
                             fontSize: 14,
-                            color: Color(0xFF94A3B8),
+                            color: textMuted,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         Text(
                           amount,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 22,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF38BDF8),
+                            color: isLight
+                                ? BabifixDesign.cyanDeep
+                                : const Color(0xFF38BDF8),
                           ),
                         ),
                       ],
@@ -1211,8 +1167,8 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                             isVideo: false,
                           ),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white38),
+                            foregroundColor: textPrimary,
+                            side: BorderSide(color: borderColor),
                           ),
                           icon: const Icon(Icons.call, size: 18),
                           label: const Text('Appeler le client'),
@@ -1227,8 +1183,8 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                             ),
                           ),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white38),
+                            foregroundColor: textPrimary,
+                            side: BorderSide(color: borderColor),
                           ),
                           icon: const Icon(Icons.history, size: 18),
                           label: const Text('Mes appels'),
@@ -1616,12 +1572,16 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final surfaceBg = BabifixDesign.surfaceOf(context);
+    final borderColor = BabifixDesign.borderOf(context);
+    final textPrimary = BabifixDesign.textPrimaryOf(context);
+    final textMuted = BabifixDesign.textMutedOf(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF122236),
+        color: surfaceBg,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0x1AFFFFFF)),
+        border: Border.all(color: borderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1643,18 +1603,18 @@ class _SectionCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: textPrimary,
                       ),
                     ),
                     if (subtitle != null)
                       Text(
                         subtitle!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
-                          color: Color(0xFF64748B),
+                          color: textMuted,
                         ),
                       ),
                   ],
@@ -1662,7 +1622,7 @@ class _SectionCard extends StatelessWidget {
               ),
             ],
           ),
-          const Divider(color: Color(0x1AFFFFFF), height: 24),
+          Divider(color: borderColor, height: 24),
           ...children,
         ],
       ),
@@ -1686,18 +1646,20 @@ class _InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final textPrimary = BabifixDesign.textPrimaryOf(context);
+    final textMuted = BabifixDesign.textMutedOf(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (icon != null) ...[
-          Icon(icon, size: 16, color: const Color(0xFF64748B)),
+          Icon(icon, size: 16, color: textMuted),
           const SizedBox(width: 8),
         ],
         Text(
           '$label : ',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 13,
-            color: Color(0xFF94A3B8),
+            color: textMuted,
             fontWeight: FontWeight.w600,
           ),
         ),
@@ -1706,8 +1668,8 @@ class _InfoRow extends StatelessWidget {
             value,
             style: TextStyle(
               fontSize: 13,
-              color: valueColor ?? const Color(0xFFE2E8F0),
-              fontWeight: FontWeight.w500,
+              color: valueColor ?? textPrimary,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -1775,19 +1737,24 @@ class _SafeImage extends StatelessWidget {
   final String src;
   final double size;
 
-  static Widget _placeholder(double sz) => Container(
+  static Widget _placeholder(BuildContext context, double sz) => Container(
     width: sz,
     height: sz,
     decoration: BoxDecoration(
-      color: const Color(0xFF152A45),
+      color: BabifixDesign.elevatedSurfaceOf(context),
       borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: BabifixDesign.borderOf(context)),
     ),
-    child: const Icon(Icons.photo_outlined, color: Color(0xFF64748B), size: 24),
+    child: Icon(
+      Icons.photo_outlined,
+      color: BabifixDesign.textMutedOf(context),
+      size: 24,
+    ),
   );
 
   @override
   Widget build(BuildContext context) {
-    if (src.isEmpty) return _placeholder(size);
+    if (src.isEmpty) return _placeholder(context, size);
 
     // Décodage borné : une photo plein format (plusieurs Mo) décodée à sa taille
     // réelle sature la mémoire GPU → l'écran devenait NOIR quand l'image passait
@@ -1797,7 +1764,8 @@ class _SafeImage extends StatelessWidget {
 
     if (src.startsWith('data:image/')) {
       try {
-        final bytes = base64Decode(src.split(',').last);
+        final b64 = src.split(',').last.replaceAll(RegExp(r'\s+'), '');
+        final bytes = base64Decode(b64);
         return Image.memory(
           bytes,
           width: size,
@@ -1805,16 +1773,20 @@ class _SafeImage extends StatelessWidget {
           fit: BoxFit.cover,
           cacheWidth: decodePx,
           filterQuality: FilterQuality.low,
-          errorBuilder: (_, __, ___) => _placeholder(size),
+          errorBuilder: (_, __, ___) => _placeholder(context, size),
         );
       } catch (_) {
-        return _placeholder(size);
+        return _placeholder(context, size);
       }
     }
 
-    if (src.startsWith('http://') || src.startsWith('https://')) {
+    if (src.startsWith('http://') ||
+        src.startsWith('https://') ||
+        src.startsWith('/media/') ||
+        src.startsWith('media/')) {
+      final resolved = MediaApi.absolute(src);
       return Image.network(
-        src,
+        resolved,
         width: size,
         height: size,
         fit: BoxFit.cover,
@@ -1826,14 +1798,14 @@ class _SafeImage extends StatelessWidget {
                 width: size,
                 height: size,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF152A45),
+                  color: BabifixDesign.elevatedSurfaceOf(context),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: const Center(
                   child: BabifixRingLoader.cyan(size: 28),
                 ),
               ),
-        errorBuilder: (_, __, ___) => _placeholder(size),
+        errorBuilder: (_, __, ___) => _placeholder(context, size),
       );
     }
 
@@ -1847,12 +1819,12 @@ class _SafeImage extends StatelessWidget {
           fit: BoxFit.cover,
           cacheWidth: decodePx,
           filterQuality: FilterQuality.low,
-          errorBuilder: (_, __, ___) => _placeholder(size),
+          errorBuilder: (_, __, ___) => _placeholder(context, size),
         );
       }
     } catch (_) {}
 
-    return _placeholder(size);
+    return _placeholder(context, size);
   }
 }
 
@@ -2031,13 +2003,20 @@ class _AddressCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final surfaceBg = BabifixDesign.surfaceOf(context);
+    final softBg = BabifixDesign.elevatedSurfaceOf(context);
+    final borderColor = BabifixDesign.borderOf(context);
+    final isLight = Theme.of(context).brightness == Brightness.light;
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: surfaceBg,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(color: Colors.black12, blurRadius: 12, offset: Offset(0, 4)),
-        ],
+        border: Border.all(color: borderColor),
+        boxShadow: isLight
+            ? const [
+                BoxShadow(color: Colors.black12, blurRadius: 12, offset: Offset(0, 4)),
+              ]
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2113,27 +2092,34 @@ class _AddressCard extends StatelessWidget {
               onTap: _openInMaps,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: const BoxDecoration(
-                  color: Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.vertical(
+                decoration: BoxDecoration(
+                  color: softBg,
+                  borderRadius: const BorderRadius.vertical(
                     bottom: Radius.circular(16),
                   ),
                 ),
                 child: Row(
-                  children: const [
-                    Icon(Icons.map_rounded, size: 18, color: Color(0xFF0891B2)),
-                    SizedBox(width: 8),
+                  children: [
+                    Icon(
+                      Icons.map_rounded,
+                      size: 18,
+                      color: isLight ? const Color(0xFF0891B2) : BabifixDesign.cyan,
+                    ),
+                    const SizedBox(width: 8),
                     Text(
                       'Voir sur Google Maps',
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF0891B2),
+                        color: isLight ? const Color(0xFF0891B2) : BabifixDesign.cyan,
                         fontSize: 13,
                       ),
                     ),
-                    Spacer(),
-                    Icon(Icons.arrow_forward_ios_rounded,
-                        size: 14, color: Color(0xFF0891B2)),
+                    const Spacer(),
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 14,
+                      color: isLight ? const Color(0xFF0891B2) : BabifixDesign.cyan,
+                    ),
                   ],
                 ),
               ),
@@ -2156,9 +2142,11 @@ class _AddressCard extends StatelessWidget {
             value: ville,
           ),
         if (!ville.isNotEmpty && fallbackLabel.isNotEmpty)
-          Text(
-            fallbackLabel,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF334155)),
+          Builder(
+            builder: (ctx) => Text(
+              fallbackLabel,
+              style: TextStyle(fontSize: 14, color: BabifixDesign.textPrimaryOf(ctx)),
+            ),
           ),
         const SizedBox(height: 8),
         Container(
@@ -2199,14 +2187,16 @@ class _AddressCard extends StatelessWidget {
       children: [
         // Quartier en grand : le plus important
         if (quartier.isNotEmpty) ...[
-          Text(
-            quartier.toUpperCase(),
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              color: Color(0xFF1E293B),
-              letterSpacing: 1,
-              height: 1.2,
+          Builder(
+            builder: (ctx) => Text(
+              quartier.toUpperCase(),
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+                color: BabifixDesign.textPrimaryOf(ctx),
+                letterSpacing: 1,
+                height: 1.2,
+              ),
             ),
           ),
           const SizedBox(height: 4),
@@ -2215,14 +2205,18 @@ class _AddressCard extends StatelessWidget {
         if (street.isNotEmpty) ...[
           Row(
             children: [
-              Icon(Icons.add_road_rounded, size: 16, color: const Color(0xFF0EA5E9)),
+              const Icon(Icons.add_road_rounded, size: 16, color: Color(0xFF0EA5E9)),
               const SizedBox(width: 6),
-              Text(
-                street,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF334155),
+              Expanded(
+                child: Builder(
+                  builder: (ctx) => Text(
+                    street,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: BabifixDesign.textPrimaryOf(ctx),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -2233,13 +2227,17 @@ class _AddressCard extends StatelessWidget {
         if (ville.isNotEmpty) ...[
           Row(
             children: [
-              Icon(Icons.apartment_rounded, size: 16, color: const Color(0xFFF59E0B)),
+              const Icon(Icons.apartment_rounded, size: 16, color: Color(0xFFF59E0B)),
               const SizedBox(width: 6),
-              Text(
-                ville,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: Color(0xFF64748B),
+              Expanded(
+                child: Builder(
+                  builder: (ctx) => Text(
+                    ville,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: BabifixDesign.textMutedOf(ctx),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -2277,12 +2275,14 @@ class _AddressCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        repere,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF1E293B),
+                      Builder(
+                        builder: (ctx) => Text(
+                          repere,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: BabifixDesign.textPrimaryOf(ctx),
+                          ),
                         ),
                       ),
                     ],
@@ -2297,11 +2297,13 @@ class _AddressCard extends StatelessWidget {
           const SizedBox(height: 6),
           Row(
             children: [
-              Icon(Icons.flag_rounded, size: 14, color: const Color(0xFFEF4444)),
+              const Icon(Icons.flag_rounded, size: 14, color: Color(0xFFEF4444)),
               const SizedBox(width: 6),
-              Text(
-                pays,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              Builder(
+                builder: (ctx) => Text(
+                  pays,
+                  style: TextStyle(fontSize: 12, color: BabifixDesign.textMutedOf(ctx)),
+                ),
               ),
             ],
           ),
@@ -2357,9 +2359,9 @@ class _AddressLine extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   value,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
-                    color: Color(0xFF1E293B),
+                    color: BabifixDesign.textPrimaryOf(context),
                     fontWeight: FontWeight.w600,
                   ),
                 ),

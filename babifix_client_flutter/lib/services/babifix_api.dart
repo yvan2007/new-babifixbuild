@@ -1,6 +1,7 @@
 /// Clients API BABIFIX (client) — Phase F (escrow), B (catalogue), D (calls),
 /// C (chat enrichi), G (reçu PDF).
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -271,10 +272,36 @@ class MediaApi {
     return (j['url'] ?? '').toString();
   }
 
+  /// Upload binaire en memoire (image JPEG compressee) via multipart.
+  static Future<String> uploadBytes(
+    Uint8List bytes, {
+    String filename = 'photo.jpg',
+  }) async {
+    final token = await BabifixUserStore.ensureValidApiToken();
+    final uri = Uri.parse('${babifixApiBaseUrl()}/api/media/upload');
+    final req = http.MultipartRequest('POST', uri);
+    if (token != null && token.isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer $token';
+    }
+    req.files.add(
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
+    );
+    final streamed = await req.send().timeout(const Duration(seconds: 30));
+    final resp = await http.Response.fromStream(streamed);
+    if (resp.statusCode >= 400) {
+      throw BabifixApiException(
+        resp.statusCode,
+        'upload_failed',
+        resp.body,
+      );
+    }
+    final j = jsonDecode(resp.body) as Map<String, dynamic>;
+    return (j['url'] ?? '').toString();
+  }
+
   /// Convertit une URL relative (`/media/...`) en URL absolue.
   static String absolute(String url) {
-    if (url.startsWith('http')) return url;
-    return '${babifixApiBaseUrl()}$url';
+    return babifixResolveMediaUrl(url);
   }
 }
 

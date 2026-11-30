@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../shared/error_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
@@ -20,6 +19,7 @@ import '../../shared/widgets/babifix_slide_to_confirm.dart';
 import '../../shared/widgets/babifix_prestation_timer.dart';
 import '../../shared/widgets/payment_method_logo.dart';
 import '../../shared/widgets/babifix_voice_note.dart';
+import '../../shared/widgets/inline_problem_video_player.dart';
 import '../../services/babifix_api.dart' show MediaApi, DevisApi;
 import '../dashboard/floating_nav_bar.dart'
     show babifixReservationsTick, babifixOpenReservationRef, babifixNewRequestsCount;
@@ -1037,25 +1037,55 @@ class _RequestsScreenState extends State<RequestsScreen> {
           ],
           if (it.videoProbleme.isNotEmpty) ...[
             const SizedBox(height: 8),
-            // Ouverture EXTERNE (pas de lecteur embarqué) : dans une liste qui
-            // scrolle, un widget vidéo intégré reconstruirait/décoderait à
-            // chaque frame — même classe de bug que l'écran noir des photos.
             InkWell(
-              onTap: () => launchUrl(
-                Uri.parse(MediaApi.absolute(it.videoProbleme)),
-                mode: LaunchMode.externalApplication,
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (dlgCtx) => Dialog(
+                  backgroundColor: BabifixDesign.surfaceOf(dlgCtx),
+                  insetPadding: const EdgeInsets.all(16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: IconButton(
+                          onPressed: () => Navigator.of(dlgCtx).pop(),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            color: BabifixDesign.textPrimaryOf(dlgCtx),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                        child: InlineProblemVideoPlayer(
+                          url: MediaApi.absolute(it.videoProbleme),
+                          title: 'Vidéo du problème · ${it.reference}',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.videocam_rounded,
-                      size: 15, color: Color(0xFF38BDF8)),
+                  Icon(
+                    Icons.play_circle_filled_rounded,
+                    size: 17,
+                    color: isLight ? BabifixDesign.cyanDeep : const Color(0xFF38BDF8),
+                  ),
                   const SizedBox(width: 6),
-                  const Text('Vidéo du problème',
-                      style: TextStyle(
-                          color: Color(0xFF38BDF8),
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          decoration: TextDecoration.underline)),
+                  Text(
+                    'Lire la vidéo du problème',
+                    style: TextStyle(
+                      color: isLight ? BabifixDesign.cyanDeep : const Color(0xFF38BDF8),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -2632,7 +2662,7 @@ class _SafeImage extends StatelessWidget {
 
     // Cas 1 : data URI base64 — bytes décodés UNE fois puis réutilisés.
     if (src.startsWith('data:image/')) {
-      final bytes = _decodeCached(src);
+      final bytes = _decodeCached(src.replaceAll(RegExp(r'\s+'), ''));
       if (bytes == null) return _placeholder(size);
       return Image.memory(
         bytes,
@@ -2646,19 +2676,19 @@ class _SafeImage extends StatelessWidget {
       );
     }
 
-    // Cas 2 : URL réseau
-    if (src.startsWith('http://') || src.startsWith('https://')) {
+    // Cas 2 : URL réseau absolue ou relative (/media/...)
+    if (src.startsWith('http://') ||
+        src.startsWith('https://') ||
+        src.startsWith('/media/') ||
+        src.startsWith('media/')) {
+      final resolved = MediaApi.absolute(src);
       return Image.network(
-        src,
+        resolved,
         width: size,
         height: size,
         fit: BoxFit.cover,
         cacheWidth: decodePx,
         cacheHeight: decodePx,
-        // Sans ça, chaque rebuild (auto-refresh 20 s, retour de scroll) fait
-        // repasser par le loadingBuilder même si l'image est déjà en cache
-        // moteur — un flash vide/noir pendant une fraction de seconde,
-        // multiplié par le nombre de vignettes visibles.
         gaplessPlayback: true,
         loadingBuilder: (_, child, progress) => progress == null
             ? child
@@ -2666,7 +2696,7 @@ class _SafeImage extends StatelessWidget {
                 width: size,
                 height: size,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF152A45),
+                  color: const Color(0xFFE2E8F0),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: const Center(

@@ -12,7 +12,6 @@ import '../../user_store.dart';
 import '../../shared/services/geniuspay_service.dart';
 import '../../shared/widgets/payment_method_logo.dart';
 import '../../shared/widgets/babifix_button.dart';
-import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_payment_error_banner.dart';
 import '../../shared/services/pending_payment_store.dart';
 
@@ -228,24 +227,31 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
 
   @override
   Widget build(BuildContext context) {
-    final text = Colors.white;
-    final sub = Colors.white70;
+    final theme = Theme.of(context);
+    final isLight = theme.brightness == Brightness.light;
+    final bg = theme.scaffoldBackgroundColor;
+    final cardBg = BabifixDesign.surfaceOf(context);
+    final softBg = BabifixDesign.elevatedSurfaceOf(context);
+    final border = BabifixDesign.borderOf(context);
+    final text = BabifixDesign.textPrimaryOf(context);
+    final sub = BabifixDesign.textMutedOf(context);
 
-    if (_done) return _buildSuccessScreen(text, sub);
-    if (_polling) return _buildPollingScreen(text, sub);
+    if (_done) return _buildSuccessScreen(bg, text, sub);
+    if (_polling) return _buildPollingScreen(bg, text, sub);
 
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0A1628),
+        backgroundColor: isLight ? cardBg : bg,
+        foregroundColor: text,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          icon: Icon(Icons.arrow_back, color: text),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text(
+        title: Text(
           'Payer le solde',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(color: text, fontWeight: FontWeight.w800),
         ),
       ),
       body: SingleChildScrollView(
@@ -253,9 +259,9 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildSummaryCard(text, sub),
+            _buildSummaryCard(cardBg, border, text, sub, isLight),
             const SizedBox(height: 24),
-            _buildEscrowInfo(),
+            _buildEscrowInfo(isLight),
             const SizedBox(height: 24),
             Text(
               'Opérateur Mobile Money',
@@ -275,10 +281,10 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
                       margin: const EdgeInsets.only(right: 10),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       decoration: BoxDecoration(
-                        color: selected ? op.color.withValues(alpha: 0.12) : const Color(0xFF0D1B2E),
+                        color: selected ? op.color.withValues(alpha: 0.12) : cardBg,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: selected ? op.color : Colors.white.withValues(alpha: 0.10),
+                          color: selected ? op.color : border,
                           width: selected ? 2 : 1,
                         ),
                       ),
@@ -322,12 +328,16 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
               decoration: InputDecoration(
                 counterText: '',
                 hintText: 'Ex. : 0700000000 (10 chiffres)',
-                hintStyle: TextStyle(color: sub.withValues(alpha: 0.6), fontSize: 14),
+                hintStyle: TextStyle(color: sub.withValues(alpha: 0.72), fontSize: 14),
                 filled: true,
-                fillColor: const Color(0xFF0D1B2E),
+                fillColor: softBg,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                  borderSide: BorderSide(color: border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(color: border),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
@@ -338,12 +348,12 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
             const SizedBox(height: 6),
             Row(
               children: [
-                Icon(Icons.info_outline_rounded, size: 13, color: sub.withValues(alpha: 0.65)),
+                Icon(Icons.info_outline_rounded, size: 13, color: sub),
                 const SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     'Vous recevrez une notification USSD pour confirmer.',
-                    style: TextStyle(fontSize: 11, color: sub.withValues(alpha: 0.7)),
+                    style: TextStyle(fontSize: 11.5, color: sub),
                   ),
                 ),
               ],
@@ -365,11 +375,11 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.verified_user_outlined, size: 14, color: sub.withValues(alpha: 0.65)),
+                Icon(Icons.verified_user_outlined, size: 14, color: sub),
                 const SizedBox(width: 6),
                 Text(
                   'Paiement sécurisé · Fin de la prestation',
-                  style: TextStyle(fontSize: 11, color: sub.withValues(alpha: 0.65)),
+                  style: TextStyle(fontSize: 11.5, color: sub),
                 ),
               ],
             ),
@@ -379,13 +389,21 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
     );
   }
 
-  Widget _buildSummaryCard(Color text, Color sub) {
+  Widget _buildSummaryCard(
+    Color cardBg,
+    Color border,
+    Color text,
+    Color sub,
+    bool isLight,
+  ) {
+    final accent = isLight ? BabifixDesign.cyanDeep : BabifixDesign.cyan;
+    final greenFg = isLight ? const Color(0xFF15803D) : BabifixDesign.ciGreen;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF0D1B2E),
+        color: cardBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: border),
       ),
       child: Column(
         children: [
@@ -403,21 +421,21 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Acompte déjà payé', style: TextStyle(color: BabifixDesign.ciGreen, fontSize: 14)),
+              Text('Acompte déjà payé', style: TextStyle(color: greenFg, fontSize: 14)),
               Text(
                 '- ${formatFcfa(widget.acompte.toInt())}',
-                style: TextStyle(color: BabifixDesign.ciGreen, fontWeight: FontWeight.w600),
+                style: TextStyle(color: greenFg, fontWeight: FontWeight.w600),
               ),
             ],
           ),
-          const Divider(color: Colors.white24),
+          Divider(color: border),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Solde à payer', style: TextStyle(color: BabifixDesign.cyan, fontWeight: FontWeight.w700)),
+              Text('Solde à payer', style: TextStyle(color: accent, fontWeight: FontWeight.w700)),
               Text(
                 formatFcfa(_solde.toInt()),
-                style: TextStyle(color: BabifixDesign.cyan, fontWeight: FontWeight.w900, fontSize: 22),
+                style: TextStyle(color: accent, fontWeight: FontWeight.w900, fontSize: 22),
               ),
             ],
           ),
@@ -426,7 +444,8 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
     );
   }
 
-  Widget _buildEscrowInfo() {
+  Widget _buildEscrowInfo(bool isLight) {
+    final fg = isLight ? BabifixDesign.cyanDeep : BabifixDesign.cyan;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -437,13 +456,13 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.check_circle_rounded, color: BabifixDesign.iconOnDark, size: 20),
+          Icon(Icons.check_circle_rounded, color: fg, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               'Après ce paiement, l\'acompte sera libéré au prestataire '
               'et la prestation sera terminée.',
-              style: TextStyle(color: BabifixDesign.cyan, fontSize: 12.5, height: 1.45),
+              style: TextStyle(color: fg, fontSize: 12.5, height: 1.45, fontWeight: FontWeight.w600),
             ),
           ),
         ],
@@ -458,20 +477,21 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
     );
   }
 
-  Widget _buildPollingScreen(Color text, Color sub) {
+  Widget _buildPollingScreen(Color bg, Color text, Color sub) {
     final op = _currentOp;
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0A1628),
+        backgroundColor: bg,
+        foregroundColor: text,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.close_rounded, color: Colors.white),
+          icon: Icon(Icons.close_rounded, color: text),
           onPressed: _cancelPolling,
         ),
-        title: const Text(
+        title: Text(
           'En attente...',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+          style: TextStyle(color: text, fontWeight: FontWeight.w700),
         ),
       ),
       body: SafeArea(
@@ -536,9 +556,9 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
     );
   }
 
-  Widget _buildSuccessScreen(Color text, Color sub) {
+  Widget _buildSuccessScreen(Color bg, Color text, Color sub) {
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(32),
@@ -555,9 +575,7 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
                     width: 110, height: 110,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        colors: [BabifixDesign.ciGreen.withValues(alpha: 0.18), Colors.transparent],
-                      ),
+                      color: BabifixDesign.ciGreen.withValues(alpha: 0.14),
                     ),
                     child: const Icon(Icons.check_circle_rounded, size: 72, color: BabifixDesign.ciGreen),
                   ),

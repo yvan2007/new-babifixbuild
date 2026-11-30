@@ -49,8 +49,28 @@ const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
   ),
 );
 
+Future<String?> _readSecureAuth(String key) async {
+  try {
+    return await _secureStorage.read(key: key);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> _writeSecureAuth(String key, String value) async {
+  try {
+    await _secureStorage.write(key: key, value: value);
+  } catch (_) {}
+}
+
+Future<void> _deleteSecureAuth(String key) async {
+  try {
+    await _secureStorage.delete(key: key);
+  } catch (_) {}
+}
+
 Future<String?> readStoredApiToken() async {
-  return _secureStorage.read(key: kBabifixApiToken);
+  return _readSecureAuth(kBabifixApiToken);
 }
 
 /// Extrait le role depuis un JWT (`.`) ou un jeton Django signing (`:`).
@@ -83,51 +103,102 @@ String extractBabifixTokenRole(String? token) {
 }
 
 Future<void> writeStoredApiToken(String? t) async {
+  final p = await SharedPreferences.getInstance();
   if (t == null || t.isEmpty) {
-    await _secureStorage.delete(key: kBabifixApiToken);
+    await _deleteSecureAuth(kBabifixApiToken);
+    final refresh = await _readSecureAuth(_kRefreshToken);
+    if (refresh == null || refresh.isEmpty) {
+      await p.setBool('babifix_session_logged_in', false);
+      await p.remove('babifix_pro_account_role');
+    }
   } else {
-    await _secureStorage.write(key: kBabifixApiToken, value: t);
+    await _writeSecureAuth(kBabifixApiToken, t);
+    await p.setBool('babifix_session_logged_in', true);
+    final role = extractBabifixTokenRole(t);
+    if (role.isNotEmpty) {
+      await p.setString('babifix_pro_account_role', role);
+    }
   }
 }
 
 Future<void> writeStoredRefreshToken(String? t) async {
   if (t == null || t.isEmpty) {
-    await _secureStorage.delete(key: _kRefreshToken);
+    await _deleteSecureAuth(_kRefreshToken);
   } else {
-    await _secureStorage.write(key: _kRefreshToken, value: t);
+    await _writeSecureAuth(_kRefreshToken, t);
   }
 }
 
+Future<void> clearStoredSessionTokens() async {
+  await _deleteSecureAuth(kBabifixApiToken);
+  await _deleteSecureAuth(_kRefreshToken);
+  final p = await SharedPreferences.getInstance();
+  await p.setBool('babifix_session_logged_in', false);
+  await p.remove('babifix_pro_account_role');
+}
+
+bool _proRefreshRejectedByServer = false;
+Future<String?>? _proRefreshInFlight;
+
 /// Tries to obtain a fresh access token using the stored refresh token.
-/// Saves and returns the new token, or returns null on failure.
-Future<String?> babifixRefreshAccessToken() async {
-  final refresh = await _secureStorage.read(key: _kRefreshToken);
-  if (refresh == null || refresh.isEmpty) return null;
+/// Single-flight lock prevents concurrent 401 calls from blacklisting rotated tokens.
+Future<String?> babifixRefreshAccessToken() {
+  final active = _proRefreshInFlight;
+  if (active != null) return active;
+  final future = _performBabifixRefreshAccessToken();
+  _proRefreshInFlight = future;
+  future.whenComplete(() {
+    if (identical(_proRefreshInFlight, future)) {
+      _proRefreshInFlight = null;
+    }
+  });
+  return future;
+}
+
+Future<String?> _performBabifixRefreshAccessToken() async {
+  final refresh = await _readSecureAuth(_kRefreshToken);
+  if (refresh == null || refresh.isEmpty) {
+    _proRefreshRejectedByServer = true;
+    return null;
+  }
+  _proRefreshRejectedByServer = false;
   try {
     final res = await http.post(
       Uri.parse('${babifixApiBaseUrl()}/api/auth/refresh/'),
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode({'refresh': refresh}),
-    );
+    ).timeout(const Duration(seconds: 25));
     if (res.statusCode == 200) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final newAccess = (data['access'] ?? data['token']) as String?;
+      final newRefresh = data['refresh'] as String?;
       if (newAccess != null && newAccess.isNotEmpty) {
         await writeStoredApiToken(newAccess);
+        if (newRefresh != null && newRefresh.isNotEmpty) {
+          await writeStoredRefreshToken(newRefresh);
+        }
         return newAccess;
       }
+    } else if (res.statusCode == 401 || res.statusCode == 403) {
+      _proRefreshRejectedByServer = true;
+      await clearStoredSessionTokens();
     }
-  } catch (_) {}
+  } catch (_) {
+    _proRefreshRejectedByServer = false;
+  }
   return null;
 }
 
-Future<void> _purgeIfRejectedSession(http.Response res) async {
+Future<void> _purgeIfRejectedSession(
+  http.Response res, {
+  bool afterRefreshFailure = false,
+}) async {
   if (res.statusCode == 401) {
-    await writeStoredApiToken(null);
-    await writeStoredRefreshToken(null);
-    final p = await SharedPreferences.getInstance();
-    await p.setBool('babifix_session_logged_in', false);
-    await p.remove('babifix_pro_account_role');
+    if (afterRefreshFailure && !_proRefreshRejectedByServer) {
+      // Conserver la session locale en cas de timeout ou indisponibilite serveur.
+      return;
+    }
+    await clearStoredSessionTokens();
     return;
   }
   if (res.statusCode != 403) return;
@@ -138,12 +209,9 @@ Future<void> _purgeIfRejectedSession(http.Response res) async {
       if (code == 'forbidden_role' ||
           code == 'wrong_app_role' ||
           code == 'account_disabled' ||
-          code == 'role_forbidden') {
-        await writeStoredApiToken(null);
-        await writeStoredRefreshToken(null);
-        final p = await SharedPreferences.getInstance();
-        await p.setBool('babifix_session_logged_in', false);
-        await p.remove('babifix_pro_account_role');
+          code == 'role_forbidden' ||
+          code == 'user_role_not_found') {
+        await clearStoredSessionTokens();
       }
     }
   } catch (_) {}
@@ -163,7 +231,9 @@ Future<http.Response> babifixAuthGet(
       ...extraHeaders,
     },
   );
+  var refreshed = false;
   if (res.statusCode == 401) {
+    refreshed = true;
     final fresh = await babifixRefreshAccessToken();
     if (fresh != null) {
       res = await http.get(
@@ -172,7 +242,7 @@ Future<http.Response> babifixAuthGet(
       );
     }
   }
-  await _purgeIfRejectedSession(res);
+  await _purgeIfRejectedSession(res, afterRefreshFailure: refreshed);
   sw.stop();
   final bool rejectedAuth = res.statusCode == 401 || res.statusCode == 403;
   if (!rejectedAuth && (res.statusCode >= 500 || sw.elapsedMilliseconds >= 3000)) {
@@ -200,7 +270,9 @@ Future<http.Response> babifixAuthPost(
   };
   final sw = Stopwatch()..start();
   var res = await http.post(Uri.parse(url), headers: headers, body: body);
+  var refreshed = false;
   if (res.statusCode == 401) {
+    refreshed = true;
     final fresh = await babifixRefreshAccessToken();
     if (fresh != null) {
       final h2 = {
@@ -211,7 +283,7 @@ Future<http.Response> babifixAuthPost(
       res = await http.post(Uri.parse(url), headers: h2, body: body);
     }
   }
-  await _purgeIfRejectedSession(res);
+  await _purgeIfRejectedSession(res, afterRefreshFailure: refreshed);
   sw.stop();
   final bool rejectedAuth = res.statusCode == 401 || res.statusCode == 403;
   if (!rejectedAuth && (res.statusCode >= 500 || sw.elapsedMilliseconds >= 3000)) {

@@ -6323,11 +6323,21 @@ def api_client_create_reservation(request):
     if isinstance(raw_photos, list):
         for entry in raw_photos[:6]:
             s = str(entry).strip()
-            if not s.startswith("data:image/"):
+            if not s:
                 continue
-            if len(s) > 600_000:
-                s = s[:600_000]
-            preuve_list.append(s)
+            if s.startswith("http://") or s.startswith("https://") or s.startswith("/media/") or s.startswith("media/"):
+                preuve_list.append(s[:500])
+                continue
+            if s.startswith("data:image/"):
+                saved_url = ""
+                try:
+                    saved_url = _decode_and_save_media(s, "reservations", "proof")
+                except Exception:
+                    saved_url = ""
+                if saved_url:
+                    preuve_list.append(saved_url[:500])
+                elif len(s) <= 600_000:
+                    preuve_list.append(s)
 
     use_quote_flow = bool(payload.get("use_devis", False)) or any(
         [
@@ -6917,9 +6927,13 @@ def api_prestataire_requests(request):
             item.description_probleme or item.client_message or ""
         ).strip()
         client_photos = [
-            str(p).strip()
-            for p in (item.preuve_photos or item.photos_probleme or [])
-            if str(p).strip()
+            url
+            for url in (
+                _safe_photo_url(str(p).strip(), request)
+                for p in (item.preuve_photos or item.photos_probleme or [])
+                if str(p).strip()
+            )
+            if url
         ]
         # Privacy : tant que le prestataire n'a pas accepté la demande, on
         # cache la rue, le repère et on dégrade lat/lon à ~1 km (2 décimales).

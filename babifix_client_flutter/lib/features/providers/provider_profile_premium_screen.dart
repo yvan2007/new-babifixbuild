@@ -1213,7 +1213,7 @@ class _ProviderProfilePremiumScreenState
                     ? null
                     : () async {
                   // Vérifier l'auth avant d'ouvrir le flow.
-                  final token = await BabifixUserStore.getApiToken();
+                  final token = await BabifixUserStore.ensureValidApiToken();
                   if (token == null || token.isEmpty) {
                     if (!context.mounted) return;
                     final wantLogin = await promptLoginRequired(
@@ -1223,9 +1223,9 @@ class _ProviderProfilePremiumScreenState
                     if (!wantLogin || !context.mounted) return;
                     final authed = await Navigator.of(context).push<bool>(
                       babifixRoute(
-                        (_) => AuthScreen(
+                        (authCtx) => AuthScreen(
                           onAuthSuccess: () {
-                            Navigator.of(context).pop(true);
+                            Navigator.of(authCtx).pop(true);
                           },
                         ),
                       ),

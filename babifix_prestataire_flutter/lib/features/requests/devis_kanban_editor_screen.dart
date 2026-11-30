@@ -2251,7 +2251,8 @@ class _ClientPhoto extends StatelessWidget {
     if (s.isEmpty) return _placeholder();
     if (s.startsWith('data:image/')) {
       try {
-        final bytes = base64Decode(s.split(',').last);
+        final b64 = s.split(',').last.replaceAll(RegExp(r'\s+'), '');
+        final bytes = base64Decode(b64);
         return Image.memory(bytes,
             width: size, height: size, fit: fit,
             errorBuilder: (_, __, ___) => _placeholder());
@@ -2259,8 +2260,12 @@ class _ClientPhoto extends StatelessWidget {
         return _placeholder();
       }
     }
-    if (s.startsWith('http://') || s.startsWith('https://')) {
-      return Image.network(s,
+    if (s.startsWith('http://') ||
+        s.startsWith('https://') ||
+        s.startsWith('/media/') ||
+        s.startsWith('media/')) {
+      final resolved = MediaApi.absolute(s);
+      return Image.network(resolved,
           width: size, height: size, fit: fit,
           errorBuilder: (_, __, ___) => _placeholder());
     }

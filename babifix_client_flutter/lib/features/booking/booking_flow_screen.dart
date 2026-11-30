@@ -744,11 +744,6 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       data['latitude'] = _mapPin.latitude;
       data['longitude'] = _mapPin.longitude;
     }
-    if (_photos.isNotEmpty) {
-      data['photo_attachments'] = _photos
-          .map((b) => 'data:image/jpeg;base64,${base64Encode(b)}')
-          .toList();
-    }
     if (_audioProblemeUrl.isNotEmpty) {
       data['audio_probleme'] = _audioProblemeUrl;
     }
@@ -760,20 +755,20 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       data['reponses_exigences'] = reponses;
     }
 
-    var authTok = await BabifixUserStore.getApiToken();
+    var authTok = await BabifixUserStore.ensureValidApiToken();
     if ((authTok == null || authTok.isEmpty) && mounted) {
       bool loggedIn = false;
       await Navigator.of(context).push<void>(
         babifixRoute(
-          (_) => AuthScreen(
+          (authCtx) => AuthScreen(
             onAuthSuccess: () {
               loggedIn = true;
-              Navigator.of(context).maybePop();
+              Navigator.of(authCtx).pop();
             },
           ),
         ),
       );
-      if (loggedIn) authTok = await BabifixUserStore.getApiToken();
+      if (loggedIn) authTok = await BabifixUserStore.ensureValidApiToken();
       if (authTok == null || authTok.isEmpty) {
         if (mounted) {
           setState(() => _submitting = false);
@@ -786,6 +781,21 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         }
         return;
       }
+    }
+
+    if (_photos.isNotEmpty) {
+      final uploaded = <String>[];
+      for (final bytes in _photos.take(6)) {
+        try {
+          final url = await MediaApi.uploadBytes(bytes);
+          if (url.isNotEmpty) {
+            uploaded.add(url);
+            continue;
+          }
+        } catch (_) {}
+        uploaded.add('data:image/jpeg;base64,${base64Encode(bytes)}');
+      }
+      data['photo_attachments'] = uploaded;
     }
 
     if (!mounted) return;
@@ -809,7 +819,7 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
       }
     } else {
       try {
-        final token = await BabifixUserStore.getApiToken();
+        final token = await BabifixUserStore.ensureValidApiToken();
         if (token == null || token.isEmpty) {
           errorMsg = 'Connectez-vous pour reserver';
         } else {
@@ -2047,7 +2057,9 @@ class _StepProbleme extends StatelessWidget {
       final picker = ImagePicker();
       final XFile? img = await picker.pickImage(
         source: ImageSource.camera,
-        imageQuality: 85,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 78,
       );
       if (img == null) return null;
       return await img.readAsBytes();
@@ -2059,7 +2071,11 @@ class _StepProbleme extends StatelessWidget {
   Future<List<Uint8List>?> _pickImagesFromGallery() async {
     try {
       final picker = ImagePicker();
-      final List<XFile> imgs = await picker.pickMultiImage(imageQuality: 85);
+      final List<XFile> imgs = await picker.pickMultiImage(
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 78,
+      );
       if (imgs.isEmpty) return null;
       final bytes = <Uint8List>[];
       for (final img in imgs) {

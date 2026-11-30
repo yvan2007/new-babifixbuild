@@ -317,8 +317,7 @@ class MediaApi {
   }
 
   static String absolute(String url) {
-    if (url.startsWith('http')) return url;
-    return '${babifixApiBaseUrl()}$url';
+    return babifixResolveMediaUrl(url);
   }
 }
 

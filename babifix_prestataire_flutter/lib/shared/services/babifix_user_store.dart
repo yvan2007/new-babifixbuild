@@ -33,8 +33,16 @@ class BabifixUserStore {
     ),
   );
 
+  static Future<String?> _readSecure(String key) async {
+    try {
+      return await _secureStorage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<String?> getApiToken() async {
-    return _secureStorage.read(key: _kApiToken);
+    return _readSecure(_kApiToken);
   }
 
   /// Extrait le role depuis un JWT (`.`) ou un jeton Django signing (`:`).
@@ -50,12 +58,18 @@ class BabifixUserStore {
     }
   }
 
-  static Future<void> _purgeIfSessionRejected(http.Response res) async {
+  static bool _lastRefreshRejectedByServer = false;
+  static Future<String?>? _refreshInFlight;
+
+  static Future<void> _purgeIfSessionRejected(
+    http.Response res, {
+    bool afterRefreshFailure = false,
+  }) async {
     if (res.statusCode == 401) {
-      await _saveApiToken(null);
-      await _saveRefreshToken(null);
-      await _saveAccountRole(null);
-      await _setSession(false);
+      if (afterRefreshFailure && !_lastRefreshRejectedByServer) {
+        return;
+      }
+      await clearStoredSessionTokens();
       return;
     }
     if (res.statusCode != 403) return;
@@ -66,41 +80,48 @@ class BabifixUserStore {
         if (code == 'forbidden_role' ||
             code == 'wrong_app_role' ||
             code == 'account_disabled' ||
-            code == 'role_forbidden') {
-          await _saveApiToken(null);
-          await _saveRefreshToken(null);
-          await _saveAccountRole(null);
-          await _setSession(false);
+            code == 'role_forbidden' ||
+            code == 'user_role_not_found') {
+          await clearStoredSessionTokens();
         }
       }
     } catch (_) {}
   }
 
   static Future<void> _saveApiToken(String? token) async {
-    if (token == null || token.isEmpty) {
-      await _secureStorage.delete(key: _kApiToken);
-    } else {
-      await _secureStorage.write(key: _kApiToken, value: token);
-    }
+    await writeStoredApiToken(token);
   }
 
   static Future<void> _saveRefreshToken(String? token) async {
-    if (token == null || token.isEmpty) {
-      await _secureStorage.delete(key: _kRefreshToken);
-    } else {
-      await _secureStorage.write(key: _kRefreshToken, value: token);
-    }
+    await writeStoredRefreshToken(token);
   }
 
   static Future<String?> _getRefreshToken() async {
-    return _secureStorage.read(key: _kRefreshToken);
+    return _readSecure(_kRefreshToken);
   }
 
   /// Tries to obtain a fresh access token using the stored refresh token.
-  /// Returns the new access token on success, or null on failure.
-  static Future<String?> refreshAccessToken() async {
+  /// Single-flight lock avoids concurrent 401 calls blacklisting rotated tokens.
+  static Future<String?> refreshAccessToken() {
+    final active = _refreshInFlight;
+    if (active != null) return active;
+    final future = _performRefreshAccessToken();
+    _refreshInFlight = future;
+    future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  static Future<String?> _performRefreshAccessToken() async {
     final refresh = await _getRefreshToken();
-    if (refresh == null || refresh.isEmpty) return null;
+    if (refresh == null || refresh.isEmpty) {
+      _lastRefreshRejectedByServer = true;
+      return null;
+    }
+    _lastRefreshRejectedByServer = false;
     try {
       final res = await http.post(
         Uri.parse('${babifixApiBaseUrl()}/api/auth/refresh/'),
@@ -110,12 +131,22 @@ class BabifixUserStore {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final newAccess = (data['access'] ?? data['token']) as String?;
+        final newRefresh = data['refresh'] as String?;
         if (newAccess != null && newAccess.isNotEmpty) {
           await _saveApiToken(newAccess);
+          if (newRefresh != null && newRefresh.isNotEmpty) {
+            await _saveRefreshToken(newRefresh);
+          }
+          await _setSession(true);
           return newAccess;
         }
+      } else if (res.statusCode == 401 || res.statusCode == 403) {
+        _lastRefreshRejectedByServer = true;
+        await clearStoredSessionTokens();
       }
-    } catch (_) {}
+    } catch (_) {
+      _lastRefreshRejectedByServer = false;
+    }
     return null;
   }
 
@@ -140,7 +171,9 @@ class BabifixUserStore {
         ...extraHeaders,
       },
     ).timeout(_kTimeout);
+    var refreshed = false;
     if (res.statusCode == 401) {
+      refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
         res = await http.get(
@@ -149,7 +182,7 @@ class BabifixUserStore {
         ).timeout(_kTimeout);
       }
     }
-    await _purgeIfSessionRejected(res);
+    await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
     return res;
   }
 
@@ -168,7 +201,9 @@ class BabifixUserStore {
     var res = await http
         .post(Uri.parse(fullUrl), headers: headers, body: body)
         .timeout(_kTimeout);
+    var refreshed = false;
     if (res.statusCode == 401) {
+      refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
         final h2 = {
@@ -181,19 +216,30 @@ class BabifixUserStore {
             .timeout(_kTimeout);
       }
     }
-    await _purgeIfSessionRejected(res);
+    await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
     return res;
   }
 
   static Future<bool> isLoggedIn() async {
     final p = await SharedPreferences.getInstance();
-    final token = await getApiToken();
-    if (!(p.getBool(_kSession) ?? false)) {
-      if (token != null && token.isNotEmpty) {
-        await _saveApiToken(null);
-        await _saveRefreshToken(null);
-      }
+    final hasSessionKey = p.containsKey(_kSession);
+    var token = await getApiToken();
+    final refresh = await _getRefreshToken();
+    if (!hasSessionKey && (token == null || token.isEmpty)) {
       return false;
+    }
+    if (hasSessionKey && !(p.getBool(_kSession) ?? false)) {
+      if (token != null && token.isNotEmpty) {
+        // Si un jeton valide existe (ex. ecrits via login_screen legacy), ne pas l'effacer.
+        await p.setBool(_kSession, true);
+      } else {
+        return false;
+      }
+    }
+    if ((token == null || token.isEmpty) &&
+        refresh != null &&
+        refresh.isNotEmpty) {
+      token = await refreshAccessToken();
     }
     if (token == null || token.isEmpty) return false;
     final extracted = extractTokenRole(token);

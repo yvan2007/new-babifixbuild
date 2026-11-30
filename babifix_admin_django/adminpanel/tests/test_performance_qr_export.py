@@ -301,3 +301,57 @@ class PerformanceQrExportAndKycTests(TestCase):
         p2 = r2.json().get("provider", {})
         self.assertTrue(p2.get("kyc_verified"))
         self.assertFalse(p2.get("pre_registered"))
+
+    def test_reservation_photo_urls_and_base64_preserved(self):
+        u_cli = User.objects.create_user("cli_media", password="x")
+        UserProfile.objects.create(user=u_cli, role="client", active=True)
+        u_pro = User.objects.create_user("pro_media", password="x")
+        UserProfile.objects.create(user=u_pro, role="prestataire", active=True)
+        prov = Provider.objects.create(
+            user=u_pro,
+            nom="Pro Media",
+            specialite="Electricite",
+            category=self.cat,
+            ville="Cocody",
+            statut=Provider.Status.VALID,
+        )
+        tok_cli = create_token(u_cli.id, "client")
+        tok_pro = create_token(u_pro.id, "prestataire")
+        sample_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2Z0AAAAASUVORK5CYII="
+        res = self.http.post(
+            "/api/client/reservations",
+            data=json.dumps({
+                "provider_id": prov.id,
+                "title": "Tableau disjoncteur",
+                "price_fcfa": 20000,
+                "payment_type": "ESPECES",
+                "description_probleme": "Disjoncteur saute",
+                "photo_attachments": [
+                    "https://res.cloudinary.com/demo/image/upload/v1/leak.jpg",
+                    "/media/uploads/panel.jpg",
+                    sample_png,
+                ],
+                "video_probleme": "https://res.cloudinary.com/demo/video/upload/v1/leak.mp4",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {tok_cli}",
+        )
+        self.assertEqual(res.status_code, 201)
+        ref = res.json()["reference"]
+
+        req_list = self.http.get(
+            "/api/prestataire/requests",
+            HTTP_AUTHORIZATION=f"Bearer {tok_pro}",
+        )
+        self.assertEqual(req_list.status_code, 200)
+        items = req_list.json().get("items", [])
+        match = next((x for x in items if x.get("reference") == ref), None)
+        self.assertIsNotNone(match)
+        photos = match.get("client_photos", [])
+        self.assertEqual(len(photos), 3)
+        self.assertIn("https://res.cloudinary.com/demo/image/upload/v1/leak.jpg", photos)
+        self.assertTrue(any(p.endswith("/media/uploads/panel.jpg") for p in photos))
+        self.assertEqual(
+            match.get("video_probleme"),
+            "https://res.cloudinary.com/demo/video/upload/v1/leak.mp4",
+        )
