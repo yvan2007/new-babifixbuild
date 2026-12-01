@@ -28,7 +28,7 @@
     });
   });
 
-  /* Barre de progression + navbar sticky */
+  /* Barre de progression + navbar sticky + espion de section */
   var bar = document.getElementById('progress-bar');
   var nav = document.getElementById('bxTopNav');
   var navLinks = Array.from(document.querySelectorAll('.bx-nav-links a[data-section]'));
@@ -36,7 +36,9 @@
     .map(function (a) { return document.getElementById(a.getAttribute('data-section')); })
     .filter(Boolean);
 
-  function onScroll() {
+  var ticking = false;
+  function onScrollFrame() {
+    ticking = false;
     var st = window.scrollY || 0;
     var sh = document.documentElement.scrollHeight - window.innerHeight;
     if (bar) {
@@ -57,8 +59,14 @@
       }
     }
   }
+  function onScroll() {
+    if (!ticking) {
+      ticking = true;
+      window.requestAnimationFrame(onScrollFrame);
+    }
+  }
   window.addEventListener('scroll', onScroll, { passive: true });
-  onScroll();
+  onScrollFrame();
 
   /* Tiroir navigation mobile */
   var burger = document.getElementById('bxBurgerBtn');
@@ -102,6 +110,12 @@
       a.addEventListener('click', closeDrawer);
     });
   }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && drawer && drawer.classList.contains('open')) {
+      closeDrawer();
+      if (burger) burger.focus();
+    }
+  });
 
   /* Ouverture rapide des preferences cookies depuis le footer ou la page Cookies */
   document.querySelectorAll('[data-open-cookie-prefs]').forEach(function (trigger) {

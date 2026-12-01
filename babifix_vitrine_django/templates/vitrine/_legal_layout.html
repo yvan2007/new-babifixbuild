@@ -2,12 +2,12 @@
 
 {% block content %}
 <section class="bx-sub-hero">
-  <div class="container">
+  <div class="container" data-hero-enter>
     <span class="bx-pill green">Conformité &amp; Transparence · Côte d'Ivoire</span>
-    <h1 style="font-size:clamp(28px,3.8vw,44px);font-weight:900;letter-spacing:-0.025em;color:var(--bx-ink);margin-bottom:10px;">
+    <h1 style="font-size:clamp(28px,3.8vw,44px);font-weight:800;color:var(--bx-ink);margin-bottom:10px;">
       {% block legal_heading %}Centre Légal BABIFIX{% endblock %}
     </h1>
-    <p style="font-size:15.5px;color:var(--bx-muted);max-width:680px;line-height:1.6;">
+    <p style="font-size:15.5px;color:var(--bx-muted);max-width:680px;line-height:1.65;">
       {% block legal_subheading %}Engagements contractuels, protection des données personnelles (Loi n° 2013-450 ARTCI) et transparence des paiements sous séquestre.{% endblock %}
     </p>
   </div>
@@ -37,16 +37,44 @@
           </a>
         </nav>
 
+        <div id="bxLegalTocWrap" style="display:none;margin-top:18px;padding-top:14px;border-top:1px solid var(--bx-border);">
+          <div class="bx-legal-side-title" style="margin-bottom:8px;">Sections du document</div>
+          <nav id="bxLegalToc" class="bx-legal-nav" style="gap:2px;"></nav>
+        </div>
+
         <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--bx-border);font-size:12.5px;color:var(--bx-muted);line-height:1.55;">
           Une question juridique ou une demande d'accès ARTCI ? Écrivez à
           <a href="mailto:contact@babifix.ci" style="color:var(--bx-cyan);font-weight:700;">contact@babifix.ci</a>.
         </div>
       </aside>
 
-      <article class="bx-legal-article">
+      <article class="bx-legal-article" id="bxLegalArticle" data-reveal>
         {% block legal_body %}{% endblock %}
       </article>
     </div>
   </div>
 </section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  var art = document.getElementById('bxLegalArticle');
+  var tocWrap = document.getElementById('bxLegalTocWrap');
+  var toc = document.getElementById('bxLegalToc');
+  if (!art || !tocWrap || !toc) return;
+  var headings = art.querySelectorAll('h2');
+  if (!headings.length) return;
+  headings.forEach(function (h, i) {
+    if (!h.id) h.id = 'legal-sec-' + (i + 1);
+    var a = document.createElement('a');
+    a.href = '#' + h.id;
+    a.textContent = h.textContent;
+    a.style.fontSize = '12.5px';
+    a.style.padding = '7px 10px';
+    toc.appendChild(a);
+  });
+  tocWrap.style.display = 'block';
+})();
+</script>
 {% endblock %}

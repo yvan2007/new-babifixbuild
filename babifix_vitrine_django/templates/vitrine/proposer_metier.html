@@ -1,149 +1,21 @@
 {% extends 'vitrine/base.html' %}
+{% load static %}
 
-{% block title %}Proposer un métier · BABIFIX{% endblock %}
+{% block title %}{{ page_title|default:"Proposer un métier manquant · BABIFIX Côte d'Ivoire" }}{% endblock %}
 
 {% block extra_css %}
-<style>
-.pm-wrap {
-  padding: 52px 0 84px;
-}
-.pm-grid {
-  display: grid;
-  grid-template-columns: 0.95fr 1.05fr;
-  gap: 28px;
-  align-items: start;
-}
-.pm-title-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-.pm-ico {
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
-  background: var(--bx-orange-soft);
-  color: var(--bx-orange-bright);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.pm-label {
-  display: block;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--bx-ink-2);
-  margin: 14px 0 6px;
-}
-.pm-input {
-  width: 100%;
-  padding: 13px 15px;
-  border-radius: 12px;
-  border: 1px solid var(--bx-border-strong);
-  background: var(--bx-surface);
-  color: var(--bx-ink);
-  font-family: inherit;
-  font-size: 14.5px;
-}
-.pm-input:focus {
-  outline: none;
-  border-color: var(--bx-cyan);
-}
-.pm-msg {
-  margin-top: 12px;
-  font-size: 13.5px;
-  font-weight: 700;
-  min-height: 20px;
-}
-.pm-msg.ok { color: var(--bx-green); }
-.pm-msg.err { color: #dc2626; }
-.pm-list {
-  display: grid;
-  gap: 12px;
-}
-.pm-item {
-  background: var(--bx-card-bg);
-  border: 1px solid var(--bx-border);
-  border-radius: 16px;
-  padding: 16px 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  box-shadow: var(--bx-shadow-sm);
-}
-.pm-item-info { flex: 1; min-width: 0; }
-.pm-item-name {
-  font-size: 15.5px;
-  font-weight: 800;
-  color: var(--bx-ink);
-  margin-bottom: 8px;
-}
-.pm-bar {
-  height: 7px;
-  background: var(--bx-surface);
-  border-radius: 99px;
-  overflow: hidden;
-}
-.pm-bar i {
-  display: block;
-  height: 100%;
-  background: var(--bx-cyan);
-}
-.pm-count {
-  font-size: 12px;
-  color: var(--bx-muted);
-  margin-top: 6px;
-  font-variant-numeric: tabular-nums;
-}
-.pm-badge-ok {
-  background: var(--bx-green-soft);
-  color: var(--bx-green);
-  padding: 6px 12px;
-  border-radius: 99px;
-  font-size: 12px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-.pm-join {
-  border: 1px solid var(--bx-cyan-ink);
-  background: transparent;
-  color: var(--bx-cyan-ink);
-  border-radius: 10px;
-  padding: 8px 13px;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.pm-join:hover {
-  background: var(--bx-cyan-soft);
-}
-@media (max-width: 880px) {
-  .pm-grid { grid-template-columns: 1fr; }
-}
-</style>
+  <link rel="stylesheet" href="{% static 'vitrine/subpages.css' %}?v=20261201a">
 {% endblock %}
 
 {% block content %}
 <section class="bx-sub-hero">
-  <div class="container">
-    <div class="pm-title-row">
-      <div class="pm-ico" aria-hidden="true">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-      </div>
-      <div>
-        <span class="bx-pill orange" style="margin-bottom:6px;">Catalogue Participatif BABIFIX</span>
-        <h1 style="font-size:clamp(26px,3.6vw,40px);font-weight:900;color:var(--bx-ink);letter-spacing:-0.025em;">
-          Un métier manque ? Proposez-le
-        </h1>
-      </div>
-    </div>
-    <p style="font-size:15.5px;color:var(--bx-muted);max-width:680px;line-height:1.65;">
-      Dès qu'un corps de métier atteint <strong>5 demandes vérifiées</strong>, l'équipe BABIFIX étudie son ajout au catalogue officiel et prévient les demandeurs par email.
+  <div class="container" data-hero-enter>
+    <span class="bx-pill orange">Demande de spécialité</span>
+    <h1 style="font-size:clamp(30px,4vw,46px);font-weight:800;color:var(--bx-ink);margin-bottom:10px;">
+      Votre métier manque ? <em class="bx-serif" style="color:var(--bx-orange);font-weight:600;">Proposez-le.</em>
+    </h1>
+    <p style="font-size:16px;color:var(--bx-muted);max-width:650px;line-height:1.65;">
+      Dès que 5 utilisateurs ou artisans demandent un métier, BABIFIX ouvre la catégorie et vous prévient automatiquement par email.
     </p>
   </div>
 </section>
@@ -151,7 +23,7 @@
 <section class="pm-wrap">
   <div class="container">
     <div class="pm-grid">
-      <form class="bx-card" id="pmForm">
+      <form class="bx-card bx-spotlight" id="pmForm" data-reveal>
         <h2 style="font-size:20px;font-weight:800;color:var(--bx-ink);margin-bottom:6px;">Soumettre une proposition</h2>
         <p style="font-size:13.5px;color:var(--bx-muted);margin-bottom:8px;">Client ou artisan, indiquez la spécialité souhaitée à Abidjan ou ailleurs en Côte d'Ivoire.</p>
 
@@ -161,13 +33,13 @@
         <label class="pm-label" for="pmEmail">Votre adresse email (pour vous alerter)</label>
         <input class="pm-input" id="pmEmail" name="email" type="email" placeholder="vous@exemple.ci" required>
 
-        <button type="submit" class="bx-btn bx-btn-primary" id="pmSend" style="width:100%;margin-top:18px;">
+        <button type="submit" class="bx-btn bx-btn-primary" id="pmSend" style="width:100%;margin-top:18px;" data-magnetic>
           Proposer / Soutenir ce métier
         </button>
         <div class="pm-msg" id="pmMsg" aria-live="polite"></div>
       </form>
 
-      <div>
+      <div data-reveal>
         <h2 style="font-size:20px;font-weight:800;color:var(--bx-ink);margin-bottom:14px;">Métiers déjà proposés par la communauté</h2>
         <div class="pm-list" id="pmList">
           <div class="bx-card" style="text-align:center;color:var(--bx-muted);">Chargement des propositions...</div>
@@ -187,6 +59,7 @@
   var emailEl = document.getElementById('pmEmail');
   var btn = document.getElementById('pmSend');
   var msg = document.getElementById('pmMsg');
+  var formEl = document.getElementById('pmForm');
 
   try {
     var preNom = new URLSearchParams(window.location.search).get('nom');
@@ -247,7 +120,6 @@
     });
   }
 
-  var formEl = document.getElementById('pmForm');
   function load() {
     fetch(API + '/api/public/metiers/')
       .then(function (r) { return r.json(); })

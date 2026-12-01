@@ -260,3 +260,48 @@ class VitrineSecurityAndUiTests(TestCase):
         self.assertIn('shape-rendering="crispEdges"', html_pro)
         self.assertNotIn("\u2014", html_pro)
         self.assertNotIn("\u2013", html_pro)
+
+    def test_vitrine_redesign_assets_motion_and_subpages_integrity(self):
+        static_root = Path(settings.BASE_DIR) / "static" / "vitrine"
+        required_files = [
+            static_root / "vendor" / "gsap.min.js",
+            static_root / "vendor" / "ScrollTrigger.min.js",
+            static_root / "vitrine-motion.js",
+            static_root / "home.css",
+            static_root / "subpages.css",
+            static_root / "media" / "artisan-action.mp4",
+            static_root / "media" / "abidjan-skyline.jpg",
+            static_root / "media" / "artisan-portrait.jpg",
+            static_root / "media" / "geste-technique.jpg",
+            static_root / "media" / "villa-serenite.jpg",
+            static_root / "media" / "terrain-equipe.jpg",
+            static_root / "media" / "jardin-villa.jpg",
+            static_root / "media" / "salon-serenite.jpg",
+        ]
+        for fpath in required_files:
+            self.assertTrue(fpath.exists() and fpath.stat().st_size > 0, f"Fichier manquant ou vide: {fpath}")
+
+        routes = [
+            "/",
+            "/services/",
+            "/services/plomberie/cocody/",
+            "/telecharger-app-client",
+            "/devenir-prestataire",
+            "/proposer-metier/",
+            "/creer-un-compte",
+            "/cgu/",
+            "/confidentialite/",
+            "/mentions-legales/",
+            "/politique-cookies/",
+        ]
+        for route in routes:
+            res = self.client.get(route, follow=True)
+            self.assertEqual(res.status_code, 200, f"Route invalide: {route}")
+            html = res.content.decode("utf-8")
+            self.assertIn("gsap.min.js", html)
+            self.assertIn("vitrine-motion.js", html)
+            self.assertNotIn("\u2014", html, f"Tiret cadratin sur {route}")
+            self.assertNotIn("\u2013", html, f"Tiret demi-cadratin sur {route}")
+            if route == "/devenir-prestataire":
+                self.assertIn("VERSO SÉCURISÉ", html)
+                self.assertIn("KYC CNI VÉRIFIÉ", html)

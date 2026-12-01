@@ -1849,7 +1849,7 @@ i[data-lucide] {
   font-size: 0.95rem;
 }
 
-/* ——— BABIFIX Vitrine Premium CI — orange / vert / bleu ——— */
+/* ::: BABIFIX Vitrine Premium CI : orange / vert / bleu ::: */
 :root {
   --ci-orange: #e87722;
   --ci-green: #009a44;
@@ -1905,7 +1905,7 @@ body {
 }
 
 /* ======================================================================
-   PHASE 6 — VITRINE POLISH : Hero anime, categories hover, scroll reveal
+   PHASE 6 : VITRINE POLISH : Hero anime, categories hover, scroll reveal
    ====================================================================== */
 
 /* ── Hero animated background blobs ─────────────────────────────────── */
@@ -2132,7 +2132,7 @@ body.reveal-ready .reveal-stagger.visible > * { opacity: 1; transform: translate
 
 
 /* ===================================================================
-   BABIFIX — finition premium (charte: cyan #4CC9F0 / navy #0B1B34)
+   BABIFIX : finition premium (charte: cyan #4CC9F0 / navy #0B1B34)
    Ajouts non destructifs : couleurs de marque + respiration + relief.
    =================================================================== */
 body{
@@ -2161,7 +2161,7 @@ body{
 .navbar a{ font-weight:600; }
 
 
-/* Icônes ligne (remplacent les emojis) — héritent couleur + taille du contexte */
+/* Icônes ligne (remplacent les emojis) : héritent couleur + taille du contexte */
 .bx-ico{display:inline-flex;align-items:center;justify-content:center;line-height:0;vertical-align:-0.14em;}
 .bx-ico svg{width:1em;height:1em;display:block;}
 
