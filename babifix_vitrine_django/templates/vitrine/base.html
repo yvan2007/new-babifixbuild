@@ -22,7 +22,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=EB+Garamond:ital,wght@0,600;1,500;1,700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'vitrine/vitrine-shell.css' %}?v=20261201a">
+  <link rel="stylesheet" href="{% static 'vitrine/vitrine-shell.css' %}?v=20261201c">
   {% block extra_css %}{% endblock %}
 </head>
 <body>
@@ -36,13 +36,14 @@
 <header class="bx-nav" id="bxTopNav">
   <div class="bx-nav-inner">
     <a class="bx-brand" href="{% url 'vitrine-home' %}" aria-label="Accueil BABIFIX">
-      <img class="bx-brand-logo" src="{% static 'vitrine/assets/babifix-logo.png' %}" alt="BABIFIX">
+      <span class="bx-logo-3d"><img class="bx-brand-logo" src="{% static 'vitrine/assets/babifix-logo.png' %}" alt="BABIFIX"></span>
       <span class="bx-brand-name">BABIFIX</span>
       {% if active_page == 'prestataire' %}<span class="bx-brand-badge">PRO</span>{% endif %}
     </a>
 
     <nav class="bx-nav-links" aria-label="Navigation principale">
       <a href="{% if active_page == 'home' %}#accueil{% else %}{% url 'vitrine-home' %}{% endif %}" {% if active_page == 'home' %}data-section="accueil" class="active"{% endif %}>Accueil</a>
+      <a href="{% if active_page == 'home' %}#immersion-villa{% else %}{% url 'vitrine-home' %}#immersion-villa{% endif %}" {% if active_page == 'home' %}data-section="immersion-villa"{% endif %}>Villa 3D</a>
       <a href="{% if active_page == 'home' %}#categories{% else %}{% url 'vitrine-services-index' %}{% endif %}" {% if active_page == 'home' %}data-section="categories"{% elif active_page == 'services' %}class="active"{% endif %}>Catégories</a>
       <a href="{% if active_page == 'home' %}#parcours-devis{% else %}{% url 'vitrine-home' %}#parcours-devis{% endif %}" {% if active_page == 'home' %}data-section="parcours-devis"{% endif %}>Devis &amp; Séquestre</a>
       <a href="{% if active_page == 'home' %}#comment-ca-marche{% else %}{% url 'vitrine-home' %}#comment-ca-marche{% endif %}" {% if active_page == 'home' %}data-section="comment-ca-marche"{% endif %}>Comment ça marche</a>
@@ -234,8 +235,8 @@
 
 <script src="{% static 'vitrine/vendor/gsap.min.js' %}"></script>
 <script src="{% static 'vitrine/vendor/ScrollTrigger.min.js' %}"></script>
-<script src="{% static 'vitrine/vitrine-shell.js' %}?v=20261201a"></script>
-<script src="{% static 'vitrine/vitrine-motion.js' %}?v=20261201a"></script>
+<script src="{% static 'vitrine/vitrine-shell.js' %}?v=20261201b"></script>
+<script src="{% static 'vitrine/vitrine-motion.js' %}?v=20261201b"></script>
 {% block extra_js %}{% endblock %}
 {% include 'vitrine/_consent_analytics.html' %}
 </body>

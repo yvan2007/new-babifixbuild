@@ -27,7 +27,7 @@ class ContactInquiry(models.Model):
         verbose_name_plural = 'Messages contact vitrine'
 
     def __str__(self):
-        return f'{self.email} — {self.subject[:40]}'
+        return f'{self.email} · {self.subject[:40]}'
 
 
 class FAQItem(models.Model):
@@ -68,7 +68,7 @@ class Testimonial(models.Model):
         verbose_name_plural = 'Témoignages'
 
     def __str__(self):
-        return f'{self.nom} — {self.role}'
+        return f'{self.nom} · {self.role}'
 
 
 class HeroContent(models.Model):

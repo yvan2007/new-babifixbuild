@@ -234,17 +234,54 @@ section[id], header[id], article[id], h2[id] { scroll-margin-top: 86px; }
 .bx-brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   flex-shrink: 0;
+  perspective: 420px;
   transition: transform 180ms var(--bx-ease-out);
 }
 .bx-brand:active { transform: scale(0.97); }
+.bx-logo-3d {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-style: preserve-3d;
+}
+.bx-logo-3d::before,
+.bx-logo-3d::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 13px;
+  border: 1.5px solid rgba(76, 201, 240, 0.45);
+  pointer-events: none;
+  animation: bx-logo-orbit 7s linear infinite;
+}
+.bx-logo-3d::after {
+  inset: -7px;
+  border-radius: 16px;
+  border-color: rgba(232, 119, 34, 0.32);
+  animation-direction: reverse;
+  animation-duration: 10s;
+}
+@keyframes bx-logo-orbit {
+  0%   { transform: rotateX(52deg) rotateY(18deg) rotateZ(0deg); }
+  50%  { transform: rotateX(58deg) rotateY(-18deg) rotateZ(180deg); }
+  100% { transform: rotateX(52deg) rotateY(18deg) rotateZ(360deg); }
+}
 .bx-brand-logo {
   width: 36px;
   height: 36px;
   border-radius: 10px;
   object-fit: cover;
-  box-shadow: 0 2px 8px rgba(11, 27, 52, 0.14);
+  box-shadow: 0 4px 14px rgba(11, 27, 52, 0.22);
+  transform: translateZ(10px);
+  transition: transform 320ms var(--bx-ease-spring);
+}
+.bx-brand:hover .bx-brand-logo {
+  transform: translateZ(16px) rotateY(-14deg) rotateX(8deg) scale(1.06);
 }
 .bx-brand-name {
   font-family: var(--bx-font-display);
@@ -863,6 +900,17 @@ html[data-theme="sombre"] .bx-nav-cta:hover { background: #c2410c; }
   justify-content: center;
 }
 .bx-support-ico svg { width: 15px; height: 15px; }
+@media (max-width: 640px) {
+  .bx-support-float {
+    right: 14px;
+    bottom: 14px;
+    padding: 8px;
+    gap: 0;
+  }
+  .bx-support-float > span:not(.bx-support-ico) {
+    display: none;
+  }
+}
 
 /* ============================================================================
    COMPOSANTS COMMUNS AUX SOUS-PAGES (Hero Architectural, Cartes, Boutons, Legal)

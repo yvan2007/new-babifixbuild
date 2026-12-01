@@ -1,4 +1,4 @@
-﻿{% extends 'vitrine/base.html' %}
+{% extends 'vitrine/base.html' %}
 {% load static %}
 
 {% block title %}BABIFIX · Plombier, Electricien, Clim & Services a domicile en Cote d'Ivoire{% endblock %}
@@ -22,14 +22,20 @@
 {% endblock %}
 
 {% block extra_css %}
-  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261201a">
+  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261201c">
 {% endblock %}
 
 {% block content %}
 
-<!-- ============================== SCENE 1 : HERO CINEMATOGRAPHIQUE ============================== -->
+<!-- ============================== SCENE 1 : HERO AVEC IMAGE D'ORIGINE & SMARTPHONE 3D ============================== -->
 <section class="hm-hero" id="accueil" aria-label="Présentation BABIFIX">
+  <div class="hero-bg-layer" aria-hidden="true"></div>
+  <div class="hero-orbs" aria-hidden="true">
+    <div class="hero-orb hero-orb-1"></div>
+    <div class="hero-orb hero-orb-2"></div>
+  </div>
   <div class="hm-hero-grid-bg" aria-hidden="true"></div>
+
   <div class="container">
     <div class="hero-grid">
       <div class="hero-left">
@@ -97,21 +103,10 @@
         </div>
       </div>
 
-      <!-- Scene composite : Film artisan en arriere-plan + Apercu mobile interactif -->
-      <div class="hero-stage" data-hero-enter>
-        <div class="hero-backdrop-frame" data-parallax="24">
-          <video autoplay muted loop playsinline preload="metadata" poster="{% static 'vitrine/media/terrain-equipe.jpg' %}" aria-label="Artisan BABIFIX en prise de cotes">
-            <source src="{% static 'vitrine/media/artisan-action.mp4' %}" type="video/mp4">
-            <img src="{% static 'vitrine/media/terrain-equipe.jpg' %}" alt="Équipes BABIFIX en intervention">
-          </video>
-          <div class="hero-backdrop-scrim"></div>
-          <div class="hero-backdrop-caption">
-            <span>Intervention filmée et tracée · Abidjan</span>
-            <span class="hero-backdrop-pill">SÉQUESTRE ACTIF</span>
-          </div>
-        </div>
-
-        <div class="phone-wrap" data-parallax="-18">
+      <!-- Grand Smartphone 3D / 5D interactif sans video arriere -->
+      <div class="hero-stage" data-hero-enter data-phone-3d>
+        <div class="hero-phone-halo" aria-hidden="true"></div>
+        <div class="phone-rig-3d" data-phone-rig>
           <div class="phone">
             <div class="phone-status">
               <span>9:41</span>
@@ -135,22 +130,22 @@
                   </div>
                 </div>
                 <button type="button" class="ph-search" onclick="window.babifixJumpSearch && window.babifixJumpSearch()">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                   <span>Rechercher un service ou métier…</span>
                 </button>
               </div>
 
               <div class="ph-promo">
                 <div>
-                  <div class="ph-promo-t">Paiement 100% sécurisé</div>
-                  <div class="ph-promo-s">Mobile Money · argent cantonné</div>
+                  <div class="ph-promo-t">Paiement 100 % sous séquestre</div>
+                  <div class="ph-promo-s">Wave · Orange · MTN · Moov protégés</div>
                 </div>
                 <div class="ph-promo-ico">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
                 </div>
               </div>
 
-              <div class="phone-section-title">Catégories populaires</div>
+              <div class="phone-section-title">Spécialités immédiates</div>
               <div class="phone-grid">
                 {% if categories %}
                   {% for c in categories %}{% if forloop.counter <= 4 %}
@@ -162,43 +157,49 @@
                 {% else %}
                   <div class="phone-card"><div class="phone-emoji">🔧</div><div class="phone-card-label">Plomberie</div></div>
                   <div class="phone-card"><div class="phone-emoji">⚡</div><div class="phone-card-label">Électricité</div></div>
-                  <div class="phone-card"><div class="phone-emoji">✨</div><div class="phone-card-label">Ménage</div></div>
+                  <div class="phone-card"><div class="phone-emoji">❄️</div><div class="phone-card-label">Climatisation</div></div>
                   <div class="phone-card"><div class="phone-emoji">🌿</div><div class="phone-card-label">Jardinage</div></div>
                 {% endif %}
               </div>
 
-              <div class="phone-section-title">Prestataire recommandé</div>
+              <div class="phone-section-title">Artisan vérifié à proximité</div>
               <div class="phone-provider">
-                <div class="ph-prov-avatar">M</div>
+                <div class="ph-prov-avatar">MK</div>
                 <div class="phone-provider-info">
-                  <div class="phone-provider-name">Mamadou K.</div>
+                  <div class="phone-provider-name">Mamadou K. · CNI</div>
                   <div class="phone-provider-rating">★ 4.9 · Plomberie · Cocody</div>
                 </div>
                 <div class="ph-prov-btn">Réserver</div>
               </div>
-            </div>
-            <div class="ph-nav">
-              <div class="ph-nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span>Accueil</span></div>
-              <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>Recherche</span></div>
-              <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18M8 3v4M16 3v4"/></svg><span>Missions</span></div>
-              <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 11a4 4 0 10-8 0 4 4 0 008 0z"/><path d="M4 20a8 8 0 0116 0"/></svg><span>Profil</span></div>
+
+              <div class="ph-live-strip">
+                <div>Suivi mission en direct</div>
+                <span>OTP ACTIF</span>
+              </div>
+
+              <div class="ph-nav">
+                <div class="ph-nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span>Accueil</span></div>
+                <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>Recherche</span></div>
+                <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18M8 3v4M16 3v4"/></svg><span>Missions</span></div>
+                <div class="ph-nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 11a4 4 0 10-8 0 4 4 0 008 0z"/><path d="M4 20a8 8 0 0116 0"/></svg><span>Profil</span></div>
+              </div>
             </div>
             <div class="phone-home"></div>
           </div>
-        </div>
 
-        <div class="float-badge fb-top">
-          <div class="fb-icon fb-green"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span></div>
-          <div>
-            <div class="fb-title">Profil validé admin</div>
-            <div class="fb-sub">CNI vérifiée</div>
+          <div class="float-badge fb-top">
+            <div class="fb-icon fb-green"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span></div>
+            <div>
+              <div class="fb-title">Profil validé admin</div>
+              <div class="fb-sub">CNI vérifiée</div>
+            </div>
           </div>
-        </div>
-        <div class="float-badge fb-bot">
-          <div class="fb-icon fb-blue"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/></svg></span></div>
-          <div>
-            <div class="fb-title">Chat en direct</div>
-            <div class="fb-sub">Devis chiffré avant départ</div>
+          <div class="float-badge fb-bot">
+            <div class="fb-icon fb-blue"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/></svg></span></div>
+            <div>
+              <div class="fb-title">Chat en direct</div>
+              <div class="fb-sub">Devis chiffré avant départ</div>
+            </div>
           </div>
         </div>
       </div>
@@ -219,6 +220,122 @@
   </div>
 </div>
 
+<!-- ============================== SCENE 2B : IMMERSION 3D / 5D VILLA BABIFIX ============================== -->
+<section class="villa-3d-section" id="immersion-villa" aria-label="Visite immersive 3D d'une villa prise en charge par BABIFIX">
+  <div class="villa-3d-pin">
+    <div class="villa-top-bar">
+      <div class="villa-kicker-pill">
+        <span class="lc-dot" aria-hidden="true"></span>
+        <span>VISITE IMMERSIVE 3D · DU JARDIN AU SALON</span>
+      </div>
+      <div class="villa-step-nav" role="tablist" aria-label="Étapes de la visite de la villa">
+        <button type="button" class="villa-step-btn active" role="tab" aria-selected="true" data-room-step="0">01 · Jardin</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="1">02 · Salon &amp; Clim</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="2">03 · Cuisine &amp; Eau</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="3">04 · Réception OTP</button>
+      </div>
+    </div>
+
+    <div class="villa-3d-viewport">
+      <div class="villa-3d-camera">
+        <div class="villa-tunnel-lines" aria-hidden="true"></div>
+
+        <!-- Portail d'entree 3D Logo BABIFIX -->
+        <div class="villa-portal-gate">
+          <div class="villa-portal-rings">
+            <div class="villa-portal-ring" aria-hidden="true"></div>
+            <div class="villa-portal-ring r2" aria-hidden="true"></div>
+            <img class="villa-portal-logo" src="{% static 'vitrine/assets/babifix-logo.png' %}" alt="Portail BABIFIX 3D">
+          </div>
+          <h2 class="villa-portal-title">Entrez dans une villa prise en charge par BABIFIX</h2>
+          <p class="villa-portal-sub">Scrollez pour franchir le portail 3D et avancer pièce par pièce, du jardin extérieur jusqu'au salon climatisé, auprès de chaque artisan en action.</p>
+          <button type="button" class="villa-portal-btn" data-villa-enter>
+            <span>Franchir le portail 3D</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+          </button>
+        </div>
+
+        <!-- Piece 01 : Exterieur & Jardin paysager -->
+        <article class="villa-room" data-room-idx="0">
+          <div class="villa-room-frame">
+            <img src="{% static 'vitrine/media/jardin-villa.jpg' %}" alt="Jardin et cour extérieure entretenus par BABIFIX">
+            <div class="villa-room-scrim"></div>
+          </div>
+          <div class="villa-hud-right">
+            <span class="villa-hud-tag"><i></i>EXTÉRIEUR · EN COURS</span>
+            <strong>Konan Y. · Jardinier CNI</strong>
+            <span>Taille des haies, tonte &amp; nettoyage des allées</span>
+          </div>
+          <div class="villa-hud-left">
+            <span class="villa-room-num">Étape 01 / 04 · Jardin &amp; Abords</span>
+            <h3>Dès le portail, la cour retrouve tout son éclat</h3>
+            <p>Votre jardinier paysagiste arrive à l'heure prévue, valide son périmètre sur l'application et entretient pelouse, palmiers et terrasses sans aucun dérangement.</p>
+          </div>
+        </article>
+
+        <!-- Piece 02 : Grand Salon Climatisation & Electricite -->
+        <article class="villa-room" data-room-idx="1">
+          <div class="villa-room-frame">
+            <img src="{% static 'vitrine/media/villa-salon-clim.jpg' %}" alt="Technicien frigoriste réglant la climatisation dans le grand salon" loading="lazy">
+            <div class="villa-room-scrim"></div>
+          </div>
+          <div class="villa-hud-right">
+            <span class="villa-hud-tag"><i></i>SALON · SÉQUESTRE ACTIF</span>
+            <strong>Ibrahim T. · Frigoriste Certifié</strong>
+            <span>Entretien split mural, contrôle gaz &amp; silence</span>
+          </div>
+          <div class="villa-hud-left">
+            <span class="villa-room-num">Étape 02 / 04 · Grand Salon</span>
+            <h3>Fraîcheur maîtrisée et installation protégée</h3>
+            <p>En entrant dans le séjour, le technicien frigoriste révise le split mural sur devis chiffré à l'avance. Votre acompte reste bloqué sous séquestre pendant l'intervention.</p>
+          </div>
+        </article>
+
+        <!-- Piece 03 : Cuisine & Reseau d'eau -->
+        <article class="villa-room" data-room-idx="2">
+          <div class="villa-room-frame">
+            <img src="{% static 'vitrine/media/villa-cuisine-eau.jpg' %}" alt="Maître plombier vérifiant la robinetterie de la cuisine" loading="lazy">
+            <div class="villa-room-scrim"></div>
+          </div>
+          <div class="villa-hud-right">
+            <span class="villa-hud-tag"><i></i>CUISINE · ZÉRO FUITE</span>
+            <strong>Mamadou K. · Maître Plombier</strong>
+            <span>Pose mitigeur, joints haute pression &amp; test débit</span>
+          </div>
+          <div class="villa-hud-left">
+            <span class="villa-room-num">Étape 03 / 04 · Cuisine &amp; Eau</span>
+            <h3>Précision sanitaire sans surprise sur la facture</h3>
+            <p>Dans la cuisine, chaque raccord et test d'étanchéité est vérifié devant vous. Photos et vidéo du diagnostic restent archivées dans votre messagerie sécurisée.</p>
+          </div>
+        </article>
+
+        <!-- Piece 04 : Salon Serenite & Validation OTP -->
+        <article class="villa-room" data-room-idx="3">
+          <div class="villa-room-frame">
+            <img src="{% static 'vitrine/media/villa-serenite.jpg' %}" alt="Propriétaire sereine validant la fin de chantier depuis son salon" loading="lazy">
+            <div class="villa-room-scrim"></div>
+          </div>
+          <div class="villa-hud-right">
+            <span class="villa-hud-tag"><i></i>CHANTIER VALIDÉ · CODE OTP</span>
+            <strong>Paiement libéré instantanément</strong>
+            <span>Wave · Orange Money · MTN MoMo · Wallet Pro</span>
+          </div>
+          <div class="villa-hud-left">
+            <span class="villa-room-num">Étape 04 / 04 · Sérénité Retrouvée</span>
+            <h3>Vous validez par code OTP quand tout est parfait</h3>
+            <p>Une fois chaque pièce inspectée et approuvée, un seul geste dans l'application libère le règlement aux artisans. C'est l'expérience BABIFIX.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="villa-bottom-bar">
+      <div class="villa-prog-track" aria-hidden="true"><div class="villa-prog-fill"></div></div>
+      <span class="villa-scroll-cue">Scrollez ou bougez le curseur pour explorer en 3D</span>
+    </div>
+  </div>
+</section>
+
 <!-- ============================== SCENE 3 : CONSOLE LIVE & RADAR COTE D'IVOIRE ============================== -->
 <section class="stats-section" id="services" aria-label="Chiffres clés et radar Côte d'Ivoire">
   <img class="stats-bg-photo" src="{% static 'vitrine/media/abidjan-skyline.jpg' %}" alt="" loading="lazy">
@@ -229,7 +346,7 @@
         <span class="hm-kicker">Télémétrie nationale</span>
         <h2 class="hm-title">Le réseau BABIFIX en direct sur le territoire</h2>
       </div>
-      <p class="hm-sub">Activité synchronisée en continu entre nos applications clients, artisans et le centre de contrôle d'Abidjan.</p>
+      <p class="hm-sub">Survolez ou cliquez sur une ville de la carte pour inspecter les prestataires et missions actives sans aucun décalage.</p>
     </div>
 
     <div class="live-console" data-reveal>
@@ -246,7 +363,8 @@
               <path class="lc-ci-shape" d="M3923 10213 c-51 -26 -53 -27 -88 -10 -51 24 -82 8 -90 -47 -3 -22 -9 -54 -11 -69 -5 -23 -2 -29 15 -34 26 -7 26 -7 -6 -50 -26 -33 -29 -35 -73 -29 -25 3 -84 25 -132 48 -73 34 -88 45 -93 69 -5 24 -50 67 -60 57 -2 -2 -15 -30 -29 -62 -21 -46 -28 -82 -32 -160 l-6 -101 46 -30 c25 -16 46 -32 46 -35 0 -3 -27 -35 -59 -72 l-59 -67 -38 33 -38 33 -80 -20 c-61 -14 -100 -17 -158 -13 l-77 6 -40 -54 -40 -54 29 -71 29 -71 -59 -40 c-33 -22 -65 -43 -73 -45 -7 -3 -26 13 -43 38 -18 25 -57 59 -95 82 -63 38 -65 39 -151 36 l-88 -3 0 27 c0 24 -3 26 -22 20 -13 -3 -44 -9 -70 -12 -51 -6 -56 -1 -37 40 8 17 8 35 0 64 -10 37 -16 43 -61 59 l-50 18 0 51 c0 43 -5 56 -27 78 l-28 26 -82 -29 c-94 -33 -128 -29 -171 22 l-24 28 -79 -61 c-88 -67 -95 -85 -59 -145 l21 -33 -34 -6 c-29 -6 -41 -20 -102 -115 -65 -102 -72 -109 -108 -114 -22 -4 -53 -17 -71 -30 -23 -17 -37 -21 -56 -15 -14 4 -30 7 -37 8 -6 1 -35 -37 -64 -84 -47 -77 -59 -90 -116 -122 -62 -34 -66 -39 -104 -121 -21 -46 -39 -89 -39 -93 0 -5 9 -9 19 -9 11 0 27 -3 36 -6 14 -6 14 -8 -2 -26 -17 -20 -17 -21 20 -52 38 -32 38 -34 28 -72 -5 -21 -17 -89 -25 -149 -9 -61 -22 -128 -31 -148 -8 -20 -18 -63 -21 -95 -5 -56 -4 -59 55 -158 l60 -101 73 -14 c59 -12 81 -13 113 -3 22 7 59 13 81 13 33 1 43 5 47 21 3 12 14 20 26 20 29 0 27 -44 -4 -95 -17 -26 -25 -55 -25 -84 0 -32 -9 -59 -35 -102 -31 -49 -35 -63 -27 -90 4 -18 19 -41 33 -51 23 -17 27 -18 62 -3 51 21 58 20 47 -10 -8 -21 -4 -28 28 -54 21 -16 59 -39 85 -52 26 -13 47 -26 47 -29 0 -4 -15 -13 -33 -22 -30 -15 -35 -14 -71 4 l-38 20 -37 -35 c-23 -23 -54 -40 -83 -48 -51 -12 -53 -16 -39 -66 8 -26 6 -37 -10 -57 -11 -13 -28 -67 -39 -121 l-20 -98 32 -37 c30 -35 36 -38 68 -32 19 4 53 5 75 3 22 -3 59 -5 82 -5 42 0 42 -1 67 -61 14 -33 42 -114 62 -180 24 -77 47 -133 66 -157 l29 -37 -30 -48 -30 -48 52 -54 52 -54 -40 7 c-22 3 -66 6 -97 6 l-57 0 -16 58 c-9 31 -18 64 -21 73 -4 13 -62 39 -88 39 -3 0 -6 -21 -6 -46 0 -45 -1 -46 -26 -40 -15 4 -39 9 -54 13 -22 4 -33 16 -49 55 l-21 50 -42 -8 c-53 -10 -49 -10 -244 -1 l-162 8 -23 -48 c-21 -42 -24 -61 -22 -147 1 -55 -2 -119 -7 -142 -14 -59 3 -98 56 -135 38 -26 50 -29 87 -24 39 6 43 4 59 -23 26 -44 71 -48 101 -10 19 25 26 28 47 20 22 -8 24 -14 25 -75 0 -66 0 -66 52 -119 42 -43 50 -56 42 -71 -10 -17 -12 -16 -39 3 -21 15 -44 20 -89 20 -34 0 -61 -2 -61 -4 0 -3 4 -16 10 -30 8 -22 1 -42 -50 -139 -33 -63 -60 -119 -60 -125 0 -6 16 -20 36 -32 29 -19 34 -27 30 -49 -3 -14 -7 -46 -11 -72 -4 -36 -12 -49 -34 -62 -23 -13 -32 -32 -51 -97 -16 -57 -35 -96 -62 -131 -22 -27 -44 -49 -49 -49 -5 0 -35 20 -66 44 l-58 44 -64 -10 c-57 -9 -66 -8 -91 10 l-27 20 -51 -39 c-62 -48 -67 -74 -19 -105 27 -18 35 -32 51 -95 11 -41 21 -104 23 -140 4 -58 8 -70 34 -95 24 -23 29 -36 29 -77 0 -69 27 -104 85 -113 25 -3 45 -9 45 -13 0 -3 -12 -38 -26 -78 l-26 -72 27 -81 c29 -87 26 -99 -18 -100 -24 0 -28 -17 -19 -70 6 -36 4 -51 -11 -78 -16 -28 -18 -40 -9 -89 l10 -57 -62 -68 c-36 -39 -65 -83 -72 -105 -8 -30 -17 -39 -40 -44 -17 -3 -62 -25 -102 -48 -63 -38 -72 -47 -72 -72 0 -18 -9 -36 -22 -48 -61 -51 -77 -68 -82 -87 -6 -20 -3 -21 42 -16 l49 4 43 -66 43 -66 27 17 c16 9 32 29 37 45 l8 29 41 -35 c53 -45 63 -80 33 -112 -23 -25 -20 -54 6 -54 9 0 34 9 56 21 l41 20 44 -36 c24 -20 71 -45 104 -57 34 -11 68 -30 79 -44 26 -33 99 -32 207 3 78 25 84 26 102 10 12 -11 35 -17 64 -17 38 0 53 -7 104 -47 33 -27 70 -55 83 -63 l23 -16 -21 -70 c-22 -73 -28 -164 -12 -164 6 0 26 9 45 21 l36 21 9 -25 c5 -14 15 -54 21 -89 9 -51 19 -70 48 -101 35 -37 99 -77 122 -77 5 0 10 7 10 16 0 13 7 11 36 -11 19 -15 47 -30 62 -34 18 -5 28 -15 30 -32 2 -13 13 -34 24 -46 l21 -22 25 20 26 20 38 -37 38 -38 15 37 c14 33 18 37 43 31 39 -9 46 -19 31 -45 -9 -16 -12 -55 -10 -113 2 -88 3 -89 51 -161 l49 -72 -30 -29 -29 -29 29 -36 30 -36 -50 -37 c-27 -21 -49 -42 -49 -48 0 -5 7 -22 15 -38 15 -28 14 -30 -5 -30 -24 0 -25 -11 -3 -68 16 -44 21 -46 64 -28 13 6 18 -1 23 -34 7 -44 -7 -82 -43 -114 -21 -19 -21 -19 -21 2 0 26 4 26 -53 6 l-47 -16 1 -91 c0 -112 -17 -170 -52 -175 -13 -2 -38 -14 -55 -28 -31 -22 -31 -25 -22 -68 7 -33 6 -52 -5 -79 -14 -32 -13 -37 9 -75 l24 -40 -50 -17 -50 -17 0 -88 c0 -84 1 -88 24 -94 13 -3 26 -16 30 -28 10 -39 6 -170 -8 -241 -11 -56 -11 -70 0 -85 17 -21 18 -112 2 -163 -10 -35 -9 -42 10 -62 20 -21 21 -24 6 -46 -15 -21 -15 -24 12 -53 27 -28 32 -30 90 -25 75 6 129 29 220 95 52 38 86 55 127 63 45 9 57 16 57 30 0 13 19 28 58 48 47 24 75 30 163 36 59 4 110 10 115 14 5 3 33 34 62 67 43 51 60 63 92 68 35 5 40 10 45 39 l7 33 151 18 c93 11 166 25 187 36 19 10 54 21 77 25 31 5 51 16 70 40 26 31 34 34 123 44 129 16 137 18 142 39 4 12 31 28 84 47 43 15 252 97 464 181 378 150 388 154 540 179 460 78 524 85 1085 120 450 29 572 39 670 60 66 13 243 36 395 50 151 13 380 37 508 51 l233 27 147 -36 c163 -41 197 -46 800 -121 412 -51 426 -52 499 -38 l75 14 32 -31 c42 -41 80 -41 129 0 l37 31 93 -11 c50 -6 104 -13 119 -16 22 -3 31 2 47 28 19 31 19 33 2 107 -10 41 -28 95 -39 120 -12 25 -22 62 -22 83 0 35 1 37 33 37 49 0 60 29 35 100 -10 30 -27 118 -38 195 -12 82 -25 142 -32 147 -7 4 -38 25 -68 46 l-54 40 -58 -39 c-56 -38 -59 -39 -83 -23 -22 14 -25 23 -25 75 l0 59 -51 0 -52 0 7 124 7 125 -39 68 c-30 51 -46 98 -66 186 -28 124 -81 321 -91 337 -3 6 -17 10 -30 10 -20 0 -26 7 -35 39 -23 85 -60 244 -96 407 l-37 171 52 76 53 76 -31 75 c-17 41 -31 81 -31 88 2 36 123 215 212 313 75 82 99 115 103 143 11 66 23 92 71 152 44 57 46 61 31 78 -24 26 -22 49 18 232 27 126 35 184 35 264 l0 104 77 163 c42 90 83 168 91 173 40 24 49 44 56 126 l8 82 28 -27 28 -26 56 79 c57 82 72 92 137 92 31 0 38 5 52 35 l17 36 -39 57 -39 58 23 28 c21 26 25 27 60 17 35 -9 43 -8 84 18 l46 28 -3 94 c-2 67 -22 186 -67 409 -96 472 -80 420 -123 420 l-36 0 28 29 28 29 -21 40 c-12 23 -21 57 -21 77 0 23 -9 48 -25 69 -17 23 -25 46 -25 74 0 38 -3 43 -42 66 -24 13 -64 27 -90 31 l-46 7 -5 62 c-2 33 -6 70 -8 81 -3 16 2 21 28 23 26 3 41 16 87 77 31 41 56 78 56 82 0 5 -18 30 -40 57 -22 26 -40 50 -40 52 0 3 14 31 30 64 33 65 35 87 17 174 l-12 58 -54 -63 c-30 -35 -58 -68 -63 -74 -5 -5 -47 29 -104 85 -87 87 -104 110 -196 273 -55 97 -104 180 -109 182 -5 3 -22 -1 -40 -10 -17 -9 -33 -14 -36 -11 -3 2 -26 47 -51 98 l-47 93 -47 3 -46 3 -7 50 c-4 27 -10 49 -14 49 -4 0 -27 -20 -51 -45 -35 -35 -51 -45 -77 -45 -28 0 -33 4 -33 23 0 21 -8 24 -102 40 -57 9 -161 22 -233 27 -129 11 -130 11 -165 45 l-35 34 -25 -19 c-18 -14 -41 -20 -84 -20 -53 0 -62 -3 -105 -39 l-47 -40 -72 11 -72 10 -76 -43 c-41 -24 -94 -60 -116 -81 l-41 -38 -78 13 -78 14 -35 -36 c-23 -23 -59 -44 -98 -57 l-63 -21 -41 -104 -42 -104 -41 -3 c-34 -3 -42 -7 -47 -28 -3 -13 -8 -24 -11 -24 -18 0 -45 26 -57 54 -17 40 -55 53 -112 37 -21 -6 -38 -9 -39 -8 0 1 -8 19 -18 41 -17 37 -17 39 3 73 11 19 18 39 15 44 -4 5 -24 9 -46 9 -36 0 -39 -2 -34 -22 7 -33 -36 -64 -64 -46 -16 9 -33 8 -92 -10 l-74 -22 -17 22 c-10 13 -23 36 -29 51 -12 29 -23 30 -73 11 -14 -5 -16 4 -16 64 0 48 -4 73 -14 81 -31 26 -209 111 -232 111 -23 0 -24 3 -24 57 0 45 -5 62 -22 81 l-23 24 23 15 c12 9 22 19 22 23 0 5 -20 21 -46 37 -46 28 -49 38 -29 85 7 17 5 17 -29 3 -35 -15 -36 -15 -36 8 0 13 -9 32 -21 43 -30 27 -49 68 -49 104 0 29 -1 30 -48 30 -36 0 -54 5 -67 20 -17 18 -16 21 5 55 19 31 21 39 10 65 -14 34 -22 37 -40 15 -16 -19 -33 -19 -71 1 -28 14 -40 13 -157 -6 l-127 -22 -36 21 c-20 12 -63 60 -100 110 -78 109 -126 139 -198 122 -35 -8 -49 -6 -68 6 -22 14 -28 14 -86 -12 -39 -18 -77 -27 -103 -26 -40 2 -45 -2 -127 -89 -71 -76 -86 -98 -89 -128 l-3 -37 -53 0 -52 0 -34 -60 -33 -60 -94 0 c-131 0 -164 8 -179 45 -7 17 -23 33 -35 36 -12 3 -29 21 -38 39 l-16 34 34 11 c41 13 95 82 95 120 0 15 -7 48 -16 74 -13 38 -14 53 -5 73 13 29 9 38 -28 58 -19 9 -42 12 -66 8 -34 -5 -38 -4 -32 11 4 10 7 27 7 37 0 13 10 24 29 30 23 8 31 18 36 47 4 20 13 44 21 53 14 15 12 19 -16 39 -30 21 -31 26 -25 66 6 41 4 45 -20 54 -52 20 -71 19 -122 -7z"/>
             </g>
             {% for city in live_cities %}
-            <g class="ci-pin {% if city.has_activity %}ci-pin--active{% endif %}" data-city-key="{{ city.key }}" style="--d:{{ forloop.counter0 }}00ms;--pulse-sec:{{ city.pulse_sec|default:2.2 }}s;color:{{ city.color }};cursor:pointer;">
+            <g class="ci-pin {% if city.has_activity %}ci-pin--active{% endif %}" data-city-key="{{ city.key }}" tabindex="0" style="--d:{{ forloop.counter0 }}00ms;--pulse-sec:{{ city.pulse_sec|default:2.2 }}s;color:{{ city.color }};">
+              <circle class="ci-hit" cx="{{ city.svg_x }}" cy="{{ city.svg_y }}" r="44"/>
               <circle class="ci-ping" cx="{{ city.svg_x }}" cy="{{ city.svg_y }}" r="15"/>
               <circle class="ci-ping ci-ping-ring2" cx="{{ city.svg_x }}" cy="{{ city.svg_y }}" r="15"/>
               <circle class="ci-dot" cx="{{ city.svg_x }}" cy="{{ city.svg_y }}" r="14"/>
@@ -282,7 +400,7 @@
   </div>
 </section>
 
-<!-- ============================== SCENE 4 : CATALOGUE METIERS ============================== -->
+<!-- ============================== SCENE 4 : CATALOGUE METIERS ULTRA-COMPACT ============================== -->
 <section class="cats-section" id="categories" aria-label="Catégories de services">
   <div class="container">
     <div class="hm-sec-head" data-reveal>
@@ -304,7 +422,7 @@
         <button type="button" class="cat-filter-btn" data-filter="quotidien" role="tab" aria-selected="false">Maison &amp; Quotidien</button>
       </div>
       <div class="vitrine-search-wrap">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" width="16" height="16" style="position:absolute;left:15px;top:50%;transform:translateY(-50%);pointer-events:none;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" width="15" height="15" style="position:absolute;left:14px;top:50%;transform:translateY(-50%);pointer-events:none;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input id="vitrineCatSearch" class="vitrine-search-input" type="search" placeholder="Chercher un métier ou panne (nounou, fuite, clim...)" aria-label="Rechercher un métier ou service">
       </div>
     </div>
@@ -326,24 +444,27 @@
           role="button" tabindex="0"
           data-search="{{ c.nom }} {{ c.short_nom }} {{ c.sub_nom }} {{ c.description }} {{ c.tags|join:' ' }} {{ c.search_keywords }}"
           style="--cat-color:{{ c.color|default:'#0284c7' }}22; --cat-solid:{{ c.color|default:'#0284c7' }};">
-          <div class="cat-ico-wrap" style="background:{{ c.color|default:'#0284c7' }}18;">
+          <div class="cat-ico-wrap" style="background:{{ c.color|default:'#0284c7' }}16;">
             {% if c.icone_slug %}
-              <img src="{% static 'category-icons/' %}{{ c.icone_slug }}.svg" alt="{{ c.nom }}" width="26" height="26" loading="lazy">
+              <img src="{% static 'category-icons/' %}{{ c.icone_slug }}.svg" alt="{{ c.nom }}" width="21" height="21" loading="lazy">
             {% elif c.icon_emoji %}
               <span class="cat-emoji" role="img" aria-label="{{ c.nom }}">{{ c.icon_emoji }}</span>
             {% else %}
               <span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg></span>
             {% endif %}
           </div>
-          <h3 class="cat-name">{{ c.nom }}</h3>
-          {% if c.description %}<p class="cat-desc">{{ c.description }}</p>{% endif %}
+          <div class="cat-copy">
+            <h3 class="cat-name">{{ c.nom }}</h3>
+            {% if c.description %}<p class="cat-desc">{{ c.description }}</p>{% endif %}
+          </div>
+          <span class="cat-arrow" aria-hidden="true">→</span>
         </article>
         {% endfor %}
       {% else %}
-        <article class="cat-card" style="--cat-solid:#0369a1;" data-slug="plomberie" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#e0f2fe;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg></span></div><h3 class="cat-name">Plomberie</h3><p class="cat-desc">Fuites, sanitaires, réparations</p></article>
-        <article class="cat-card" style="--cat-solid:#d97706;" data-slug="electricite" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#fef3c7;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></div><h3 class="cat-name">Électricité</h3><p class="cat-desc">Câblage, disjoncteurs, pannes</p></article>
-        <article class="cat-card" style="--cat-solid:#059669;" data-slug="jardinage" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#d1fae5;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 20A7 7 0 019.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/></svg></span></div><h3 class="cat-name">Jardinage</h3><p class="cat-desc">Taille, pelouse, aménagement</p></article>
-        <article class="cat-card" style="--cat-solid:#0284c7;" data-slug="climatisation" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#e0f2fe;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg></span></div><h3 class="cat-name">Climatisation</h3><p class="cat-desc">Entretien split, recharge gaz</p></article>
+        <article class="cat-card" style="--cat-solid:#0369a1;" data-slug="plomberie" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#e0f2fe;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg></span></div><div class="cat-copy"><h3 class="cat-name">Plomberie</h3><p class="cat-desc">Fuites, sanitaires, réparations</p></div><span class="cat-arrow">→</span></article>
+        <article class="cat-card" style="--cat-solid:#d97706;" data-slug="electricite" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#fef3c7;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></div><div class="cat-copy"><h3 class="cat-name">Électricité</h3><p class="cat-desc">Câblage, disjoncteurs, pannes</p></div><span class="cat-arrow">→</span></article>
+        <article class="cat-card" style="--cat-solid:#059669;" data-slug="jardinage" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#d1fae5;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 20A7 7 0 019.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/></svg></span></div><div class="cat-copy"><h3 class="cat-name">Jardinage</h3><p class="cat-desc">Taille, pelouse, aménagement</p></div><span class="cat-arrow">→</span></article>
+        <article class="cat-card" style="--cat-solid:#0284c7;" data-slug="climatisation" role="button" tabindex="0"><div class="cat-ico-wrap" style="background:#e0f2fe;"><span class="bx-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg></span></div><div class="cat-copy"><h3 class="cat-name">Climatisation</h3><p class="cat-desc">Entretien split, recharge gaz</p></div><span class="cat-arrow">→</span></article>
       {% endif %}
     </div>
 
@@ -419,7 +540,10 @@
               <div class="parcours-res-kicker" id="parcoursKicker">Prise en charge certifiée BABIFIX</div>
               <div class="parcours-res-title" id="parcoursTitle">Devis sur mesure chiffré par l'artisan avant intervention</div>
             </div>
-            <img class="parcours-thumb" src="{% static 'vitrine/media/geste-technique.jpg' %}" alt="Précision technique artisan" loading="lazy">
+            <div class="parcours-seal-3d" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              <span>SÉQUESTRE</span>
+            </div>
           </div>
           <p class="parcours-res-meta" id="parcoursMetaText" style="margin-top:14px;">Plomberie &amp; sanitaires · Planifiée à Cocody · Délai moyen d'arrivée constaté : 35 min</p>
         </div>
@@ -566,7 +690,7 @@
   </div>
 </section>
 
-<!-- ============================== SCENE 7 : CHORÉGRAPHIE 3 TEMPS & TEMPS RÉEL ============================== -->
+<!-- ============================== SCENE 7 : CHOREGRAPHIE 3 TEMPS & TRANSPARENCE CONTINUE ============================== -->
 <section class="how-section" id="comment-ca-marche" aria-label="Comment ça marche">
   <div class="container">
     <div class="hm-sec-head centered" data-reveal>
@@ -634,7 +758,7 @@
   </div>
 </section>
 
-<!-- ============================== SCENE 8 : PREUVES TERRAIN & TEMOIGNAGES ============================== -->
+<!-- ============================== SCENE 8 : EXIGENCE LOCALE & TEMOIGNAGES ============================== -->
 <section class="why-section" id="a-propos" aria-label="Pourquoi BABIFIX et témoignages">
   <div class="container">
     <div class="why-bento">
@@ -697,13 +821,32 @@
   </div>
 </section>
 
-<!-- ============================== SCENE 9 : VITRINE PRESTATAIRES ELITE ============================== -->
+<!-- ============================== SCENE 9 : COCKPIT HOLOGRAPHIQUE PRESTATAIRES ============================== -->
 <section class="pro-band" id="pour-les-prestataires" aria-label="Espace prestataires BABIFIX">
   <div class="container">
     <div class="pro-grid">
-      <div class="pro-photo-wrap" data-reveal-clip>
-        <img src="{% static 'vitrine/media/artisan-portrait.jpg' %}" alt="Artisan qualifié BABIFIX" loading="lazy">
-        <div class="pro-photo-badge">Réseau Artisans Certifiés Côte d'Ivoire</div>
+      <div class="pro-holo-stage" data-reveal>
+        <div class="pro-holo-stack">
+          <div class="pro-holo-head">
+            <span style="font-weight:800;font-size:14px;">BABIFIX PRO · DISPATCH</span>
+            <span class="pro-holo-pill">STATUT EN LIGNE</span>
+          </div>
+          <div class="pro-holo-card">
+            <strong>Nouvelle demande · Cocody Riviera 3</strong>
+            <span>Entretien 2 climatiseurs split · Client vérifié · Acompte bloqué</span>
+          </div>
+          <div class="pro-holo-card">
+            <strong>Devis #BF-884 approuvé par le client</strong>
+            <span>Fonds cantonnés sur séquestre Wave · Déblocage immédiat par OTP</span>
+          </div>
+          <div class="pro-holo-payout">
+            <div>
+              <div style="font-size:11px;color:#94a3b8;text-transform:uppercase;">Versement net Pro Gold</div>
+              <div style="font-size:12.5px;color:#e2e8f0;font-weight:700;">92 % reversés sur votre Wallet</div>
+            </div>
+            <b>41 400 FCFA</b>
+          </div>
+        </div>
       </div>
 
       <div data-reveal>
@@ -745,9 +888,12 @@
           <li><span class="c-lbl">Adresse</span><span>Abidjan, Côte d'Ivoire</span></li>
           <li><span class="c-lbl">Horaires</span><span>Lun - Sam : 8 h - 18 h (GMT)</span></li>
         </ul>
-        <div class="c-map" aria-label="Carte Abidjan">
+        <div class="c-map" id="contactMapBox" aria-label="Carte Abidjan">
           <iframe title="Abidjan, Côte d'Ivoire" loading="lazy" referrerpolicy="no-referrer-when-downgrade"
             src="https://www.openstreetmap.org/export/embed.html?bbox=-4.15%2C5.25%2C-3.85%2C5.45&layer=mapnik"></iframe>
+          <div class="c-map-guard" id="contactMapGuard">
+            <span>Cliquer pour naviguer sur la carte</span>
+          </div>
         </div>
       </div>
 
@@ -909,7 +1055,7 @@
     setInterval(next, 2800);
   })();
 
-  /* Console vivante : ticker dynamique, pings interactifs & polling 20s */
+  /* Console vivante : ticker dynamique, pings interactifs stables & polling 20s */
   (function(){
     var tickerEl = document.getElementById('lcTicker');
     var citiesDataEl = document.getElementById('babifix-live-cities-data');
@@ -924,15 +1070,18 @@
     function bindCityInteractions() {
       var mapSvg = document.getElementById('lcCiMap');
       if (!mapSvg) return;
-      mapSvg.querySelectorAll('.ci-pin').forEach(function(pin) {
+      var pins = mapSvg.querySelectorAll('.ci-pin');
+      pins.forEach(function(pin) {
         var key = pin.getAttribute('data-city-key');
-        var info = citiesList.find(function(c){ return c.key === key; });
-        if (!info) return;
         function showInfo() {
+          var info = citiesList.find(function(c){ return c.key === key; });
+          if (!info) return;
+          pins.forEach(function(p){ p.classList.toggle('is-selected', p === pin); });
           if (mapCityEl) mapCityEl.textContent = info.name;
           if (mapDetailEl) mapDetailEl.textContent = info.providers_count + ' prestataire(s) · ' + info.reservations_count + ' mission(s)';
         }
         pin.addEventListener('mouseenter', showInfo);
+        pin.addEventListener('focus', showInfo);
         pin.addEventListener('click', showInfo);
       });
     }
@@ -978,6 +1127,19 @@
         .catch(function(){});
     }
     setInterval(refreshLiveConsole, 20000);
+  })();
+
+  /* Garde anti-capture de molette sur la carte OpenStreetMap */
+  (function(){
+    var mapBox = document.getElementById('contactMapBox');
+    var mapGuard = document.getElementById('contactMapGuard');
+    if (!mapBox || !mapGuard) return;
+    mapGuard.addEventListener('click', function(){
+      mapBox.classList.add('is-interactive');
+    });
+    mapBox.addEventListener('mouseleave', function(){
+      mapBox.classList.remove('is-interactive');
+    });
   })();
 
   /* Deck temoignages horizontal */
@@ -1210,7 +1372,7 @@
     renderParcours();
   })();
 
-  /* Wallet 3D interactif avec inclinaison souris & QR */
+  /* Wallet 3D interactif avec lissage amorti requestAnimationFrame & QR */
   (function() {
     var wrap = document.getElementById('walCardWrap');
     var card = document.getElementById('homeWalletCard');
@@ -1244,20 +1406,34 @@
 
     var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (wrap && !reducedMotion) {
+      var targetRX = 0, targetRY = 0, curRX = 0, curRY = 0, rafId = null;
+      function tickCard() {
+        curRX += (targetRX - curRX) * 0.16;
+        curRY += (targetRY - curRY) * 0.16;
+        wrap.style.setProperty('--rx', curRX.toFixed(2) + 'deg');
+        wrap.style.setProperty('--ry', curRY.toFixed(2) + 'deg');
+        if (Math.abs(targetRX - curRX) > 0.03 || Math.abs(targetRY - curRY) > 0.03) {
+          rafId = requestAnimationFrame(tickCard);
+        } else {
+          rafId = null;
+        }
+      }
       wrap.addEventListener('mousemove', function(e) {
         var r = wrap.getBoundingClientRect();
         var relX = (e.clientX - r.left) / r.width;
         var relY = (e.clientY - r.top) / r.height;
-        wrap.style.setProperty('--rx', (-(relY - 0.5) * 9).toFixed(2) + 'deg');
-        wrap.style.setProperty('--ry', ((relX - 0.5) * 11).toFixed(2) + 'deg');
+        targetRX = -(relY - 0.5) * 9;
+        targetRY = (relX - 0.5) * 11;
         wrap.style.setProperty('--mx', (relX * 100).toFixed(1) + '%');
         wrap.style.setProperty('--my', (relY * 100).toFixed(1) + '%');
-      });
+        if (!rafId) rafId = requestAnimationFrame(tickCard);
+      }, { passive: true });
       wrap.addEventListener('mouseleave', function() {
-        wrap.style.setProperty('--rx', '0deg');
-        wrap.style.setProperty('--ry', '0deg');
+        targetRX = 0;
+        targetRY = 0;
         wrap.style.setProperty('--mx', '50%');
         wrap.style.setProperty('--my', '35%');
+        if (!rafId) rafId = requestAnimationFrame(tickCard);
       });
     }
 

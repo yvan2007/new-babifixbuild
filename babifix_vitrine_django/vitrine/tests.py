@@ -264,19 +264,17 @@ class VitrineSecurityAndUiTests(TestCase):
     def test_vitrine_redesign_assets_motion_and_subpages_integrity(self):
         static_root = Path(settings.BASE_DIR) / "static" / "vitrine"
         required_files = [
+            static_root / "photos" / "hero-bg.png",
             static_root / "vendor" / "gsap.min.js",
             static_root / "vendor" / "ScrollTrigger.min.js",
             static_root / "vitrine-motion.js",
             static_root / "home.css",
             static_root / "subpages.css",
-            static_root / "media" / "artisan-action.mp4",
             static_root / "media" / "abidjan-skyline.jpg",
-            static_root / "media" / "artisan-portrait.jpg",
-            static_root / "media" / "geste-technique.jpg",
             static_root / "media" / "villa-serenite.jpg",
-            static_root / "media" / "terrain-equipe.jpg",
             static_root / "media" / "jardin-villa.jpg",
-            static_root / "media" / "salon-serenite.jpg",
+            static_root / "media" / "villa-salon-clim.jpg",
+            static_root / "media" / "villa-cuisine-eau.jpg",
         ]
         for fpath in required_files:
             self.assertTrue(fpath.exists() and fpath.stat().st_size > 0, f"Fichier manquant ou vide: {fpath}")
@@ -302,6 +300,15 @@ class VitrineSecurityAndUiTests(TestCase):
             self.assertIn("vitrine-motion.js", html)
             self.assertNotIn("\u2014", html, f"Tiret cadratin sur {route}")
             self.assertNotIn("\u2013", html, f"Tiret demi-cadratin sur {route}")
+            if route == "/":
+                self.assertIn("hero-bg-layer", html)
+                self.assertNotIn("<video", html)
+                self.assertIn('id="immersion-villa"', html)
+                self.assertIn('class="ci-hit"', html)
+            if route == "/telecharger-app-client":
+                self.assertIn('id="dlDuoStage"', html)
+                self.assertIn("dl-iphone--client", html)
+                self.assertIn("dl-iphone--pro", html)
             if route == "/devenir-prestataire":
                 self.assertIn("VERSO SÉCURISÉ", html)
                 self.assertIn("KYC CNI VÉRIFIÉ", html)
