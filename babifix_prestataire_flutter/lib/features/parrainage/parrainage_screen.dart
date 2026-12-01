@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/services/babifix_user_store.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
@@ -64,9 +65,9 @@ class _ParrainageScreenState extends State<ParrainageScreen> {
 
   void _shareCode() {
     Share.share(
-      '🔧 Rejoins BABIFIX et gagne ${_creditFilleul.toStringAsFixed(0)} FCFA sur ta 1ère réservation !\n'
+      'Rejoins BABIFIX et gagne ${formatFcfa(_creditFilleul)} sur ta 1ere reservation !\n'
       'Utilise mon code : $_code\n'
-      'Télécharge l\'app : https://babifix.ci/app',
+      'Telecharge l\'app : https://babifix.ci/app',
     );
   }
 
@@ -133,7 +134,7 @@ class _ParrainageScreenState extends State<ParrainageScreen> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                'Vous gagnez $_creditParrain FCFA par filleul\nVotre filleul gagne $_creditFilleul FCFA',
+                                'Vous gagnez ${formatFcfa(_creditParrain)} par filleul\nVotre filleul gagne ${formatFcfa(_creditFilleul)}',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   color: BabifixDesign.textMutedDark,
@@ -222,7 +223,7 @@ class _ParrainageScreenState extends State<ParrainageScreen> {
                             const SizedBox(width: 12),
                             Expanded(child: _StatCard(
                               icon: Icons.account_balance_wallet_rounded,
-                              value: '${_creditsEarned.toStringAsFixed(0)} F',
+                              value: formatFcfa(_creditsEarned.round()),
                               label: 'Crédits gagnés',
                               color: BabifixDesign.success,
                               cardBg: cardBg,
@@ -252,8 +253,8 @@ class _ParrainageScreenState extends State<ParrainageScreen> {
                               const SizedBox(height: 16),
                               const _StepItem(step: '1', text: 'Partagez votre code unique à un ami'),
                               const _StepItem(step: '2', text: 'Votre ami s\'inscrit et utilise votre code'),
-                              _StepItem(step: '3', text: 'À sa 1ère réservation, vous recevez $_creditParrain FCFA'),
-                              _StepItem(step: '4', text: 'Votre ami reçoit $_creditFilleul FCFA de bienvenue'),
+                              _StepItem(step: '3', text: 'A sa 1ere reservation terminee, vous recevez ${formatFcfa(_creditParrain)}'),
+                              _StepItem(step: '4', text: 'Votre ami recoit ${formatFcfa(_creditFilleul)} de bienvenue'),
                             ],
                           ),
                         ),

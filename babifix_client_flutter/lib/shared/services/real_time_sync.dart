@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../babifix_api_config.dart';
+import '../../user_store.dart';
 
-// Token store forward declaration
-Future<String?> readStoredApiToken() async => null;
+Future<String?> readStoredApiToken() => BabifixUserStore.getApiToken();
 
 class RealTimeSyncService {
   RealTimeSyncService._();
@@ -35,7 +35,7 @@ class RealTimeSyncService {
   // Fallback de polling à 30 s (et non 3 s) : c'est un filet de sécurité quand
   // le WebSocket n'est pas connecté, pas la voie principale. 3 s martelait le
   // serveur (un GET /categories + /providers toutes les 3 s, en continu).
-  void startSync({int intervalSeconds = 30, bool preferWebSocket = true}) {
+  void startSync({int intervalSeconds = 120, bool preferWebSocket = true}) {
     if (_isInitialized) return;
     _isInitialized = true;
 
@@ -234,7 +234,7 @@ class _AutoRefreshWrapperState extends State<AutoRefreshWrapper> {
   @override
   void initState() {
     super.initState();
-    RealTimeSyncService.instance.startSync(intervalSeconds: 3);
+    RealTimeSyncService.instance.startSync(intervalSeconds: 120);
 
     RealTimeSyncService.instance.categoriesStream.listen((_) {
       if (mounted) {

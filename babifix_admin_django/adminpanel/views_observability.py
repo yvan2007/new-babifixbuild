@@ -337,16 +337,28 @@ def api_admin_observability_export(request):
 @login_required(login_url="/admin/login/")
 @require_GET
 def api_admin_sidebar_counts(request):
-    """Compteurs dynamiques pour la barre laterale et cloche admin sans rechargement."""
+    """Compteurs dynamiques pour la barre laterale et cloche admin (cache 15s)."""
     if not (request.user.is_staff or request.user.is_superuser):
         return JsonResponse({"error": "Acces refuse"}, status=403)
+    import sys
+    from django.conf import settings as _s
+    from django.core.cache import cache
     from .views_admin_cockpit import compute_sidebar_counts
+
+    is_testing = bool(getattr(_s, "TESTING", False)) or ("test" in sys.argv)
+    cache_key = "babifix:admin:sidebar_counts:v1"
+    if not is_testing:
+        cached = cache.get(cache_key)
+        if isinstance(cached, dict):
+            return JsonResponse({"ok": True, "counts": cached})
 
     counts = compute_sidebar_counts()
     since_24h = timezone.now() - timedelta(hours=24)
     counts["open_obs_errors"] = SystemEventLog.objects.filter(
         last_seen_at__gte=since_24h, resolved=False, level__in=["critical", "error"]
     ).count()
+    if not is_testing:
+        cache.set(cache_key, counts, 15)
     return JsonResponse({"ok": True, "counts": counts})
 
 

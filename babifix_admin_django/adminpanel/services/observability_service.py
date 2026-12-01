@@ -204,8 +204,12 @@ def compute_fingerprint(
     exception_type: str,
     message: str,
 ) -> str:
-    """Empreinte deterministe pour regrouper les incidents identiques sur 60s."""
-    raw = f"{source}|{level}|{endpoint[:180]}|{status_code}|{exception_type[:80]}|{message[:120]}"
+    """Empreinte deterministe pour regrouper les incidents identiques."""
+    if level == "slow":
+        # Ignorer duration_ms variable dans le message pour regrouper par endpoint.
+        raw = f"{source}|slow|{endpoint[:180]}|{status_code}"
+    else:
+        raw = f"{source}|{level}|{endpoint[:180]}|{status_code}|{exception_type[:80]}|{message[:120]}"
     return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()
 
 

@@ -209,8 +209,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           );
           if (avisRes.statusCode == 200) {
             final avisData = jsonDecode(avisRes.body);
-            final raw = avisData is List ? avisData : (avisData['results'] as List? ?? []);
-            avisList = raw.cast<Map<String, dynamic>>();
+            final raw = avisData is List
+                ? avisData
+                : ((avisData['items'] ?? avisData['results']) as List? ?? []);
+            avisList = raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
           }
         } catch (_) {}
         if (mounted) {
@@ -1249,7 +1251,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                   Text('Mes gains', style: TextStyle(fontWeight: FontWeight.w800,
                                       color: isLight ? const Color(0xFF0F172A) : Colors.white, fontSize: 13)),
-                                  Text('${jsonInt(_stats['reservations_total'])} missions complétées',
+                                  Text('${jsonInt(_stats['prestations_terminees'] ?? _stats['reservations_total'])} missions terminees',
                                       style: const TextStyle(color: Color(0xFF22C55E), fontSize: 12)),
                                 ])),
                                 const Icon(Icons.chevron_right_rounded, color: Color(0xFF22C55E)),

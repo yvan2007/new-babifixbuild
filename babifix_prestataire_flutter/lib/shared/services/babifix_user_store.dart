@@ -16,33 +16,24 @@ import '../social_auth_service.dart';
 class BabifixUserStore {
   BabifixUserStore._();
 
-  static const _kSession = 'babifix_session_logged_in';
-  static const _kApiToken = 'babifix_api_token';
-  static const _kRefreshToken = 'babifix_refresh_token';
-  static const _kRole = 'babifix_pro_account_role';
-  static const _kName = 'babifix_profile_name';
-  static const _kEmail = 'babifix_profile_email';
-  static const _kPhone = 'babifix_profile_phone';
-  static const _kAddress = 'babifix_profile_address';
-  static const _kAvatarB64 = 'babifix_profile_avatar_b64';
+  static const _kSession = 'pro_babifix_session_logged_in';
+  static const _kRole = 'pro_babifix_account_role';
+  static const _kName = 'pro_babifix_profile_name';
+  static const _kEmail = 'pro_babifix_profile_email';
+  static const _kPhone = 'pro_babifix_profile_phone';
+  static const _kAddress = 'pro_babifix_profile_address';
+  static const _kAvatarB64 = 'pro_babifix_profile_avatar_b64';
 
   static final FlutterSecureStorage _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(
+      accountName: 'babifix_pro_secure_v2',
       accessibility: KeychainAccessibility.first_unlock_this_device,
     ),
   );
 
-  static Future<String?> _readSecure(String key) async {
-    try {
-      return await _secureStorage.read(key: key);
-    } catch (_) {
-      return null;
-    }
-  }
-
   static Future<String?> getApiToken() async {
-    return _readSecure(_kApiToken);
+    return readStoredApiToken();
   }
 
   /// Extrait le role depuis un JWT (`.`) ou un jeton Django signing (`:`).
@@ -58,36 +49,6 @@ class BabifixUserStore {
     }
   }
 
-  static bool _lastRefreshRejectedByServer = false;
-  static Future<String?>? _refreshInFlight;
-
-  static Future<void> _purgeIfSessionRejected(
-    http.Response res, {
-    bool afterRefreshFailure = false,
-  }) async {
-    if (res.statusCode == 401) {
-      if (afterRefreshFailure && !_lastRefreshRejectedByServer) {
-        return;
-      }
-      await clearStoredSessionTokens();
-      return;
-    }
-    if (res.statusCode != 403) return;
-    try {
-      final decoded = jsonDecode(res.body);
-      if (decoded is Map) {
-        final code = '${decoded['error'] ?? ''}'.trim().toLowerCase();
-        if (code == 'forbidden_role' ||
-            code == 'wrong_app_role' ||
-            code == 'account_disabled' ||
-            code == 'role_forbidden' ||
-            code == 'user_role_not_found') {
-          await clearStoredSessionTokens();
-        }
-      }
-    } catch (_) {}
-  }
-
   static Future<void> _saveApiToken(String? token) async {
     await writeStoredApiToken(token);
   }
@@ -97,127 +58,40 @@ class BabifixUserStore {
   }
 
   static Future<String?> _getRefreshToken() async {
-    return _readSecure(_kRefreshToken);
+    return readStoredRefreshToken();
   }
 
-  /// Tries to obtain a fresh access token using the stored refresh token.
-  /// Single-flight lock avoids concurrent 401 calls blacklisting rotated tokens.
+  /// Delegue au verrou single-flight unique dans auth_utils.dart pour eviter
+  /// toute concurrence de rotation de refresh token entre deux clients HTTP.
   static Future<String?> refreshAccessToken() {
-    final active = _refreshInFlight;
-    if (active != null) return active;
-    final future = _performRefreshAccessToken();
-    _refreshInFlight = future;
-    future.whenComplete(() {
-      if (identical(_refreshInFlight, future)) {
-        _refreshInFlight = null;
-      }
-    });
-    return future;
+    return babifixRefreshAccessToken();
   }
 
-  static Future<String?> _performRefreshAccessToken() async {
-    final refresh = await _getRefreshToken();
-    if (refresh == null || refresh.isEmpty) {
-      _lastRefreshRejectedByServer = true;
-      return null;
-    }
-    _lastRefreshRejectedByServer = false;
-    try {
-      final res = await http.post(
-        Uri.parse('${babifixApiBaseUrl()}/api/auth/refresh/'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refresh': refresh}),
-      ).timeout(_kTimeout);
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final newAccess = (data['access'] ?? data['token']) as String?;
-        final newRefresh = data['refresh'] as String?;
-        if (newAccess != null && newAccess.isNotEmpty) {
-          await _saveApiToken(newAccess);
-          if (newRefresh != null && newRefresh.isNotEmpty) {
-            await _saveRefreshToken(newRefresh);
-          }
-          await _setSession(true);
-          return newAccess;
-        }
-      } else if (res.statusCode == 401 || res.statusCode == 403) {
-        _lastRefreshRejectedByServer = true;
-        await clearStoredSessionTokens();
-      }
-    } catch (_) {
-      _lastRefreshRejectedByServer = false;
-    }
-    return null;
-  }
-
-  /// Timeout de TOUS les appels authentifiés.
-  ///
-  /// Sans lui, une requête se figeait INDÉFINIMENT quand le serveur Render
-  /// (offre gratuite) se réveille : l'utilisateur cliquait « Confirmer », rien
-  /// ne se passait, aucune erreur — il recliquait en boucle. 60 s couvre le
-  /// cold start (~50 s) tout en garantissant qu'on échoue TOUJOURS un jour.
+  /// Timeout de TOUS les appels authentifies (couvre le cold start Render).
   static const Duration _kTimeout = Duration(seconds: 60);
 
   static Future<http.Response> authGet(
     String url, {
     Map<String, String> extraHeaders = const {},
-  }) async {
-    var token = await getApiToken();
-    final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
-    var res = await http.get(
-      Uri.parse(fullUrl),
-      headers: {
-        if (token != null) 'Authorization': 'Bearer $token',
-        ...extraHeaders,
-      },
-    ).timeout(_kTimeout);
-    var refreshed = false;
-    if (res.statusCode == 401) {
-      refreshed = true;
-      final fresh = await refreshAccessToken();
-      if (fresh != null) {
-        res = await http.get(
-          Uri.parse(fullUrl),
-          headers: {'Authorization': 'Bearer $fresh', ...extraHeaders},
-        ).timeout(_kTimeout);
-      }
-    }
-    await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
-    return res;
+  }) {
+    return babifixAuthGet(
+      url,
+      extraHeaders: extraHeaders,
+      timeout: _kTimeout,
+    );
   }
 
   static Future<http.Response> authPost(
     String url, {
     Map<String, String> extraHeaders = const {},
     Object? body,
-  }) async {
-    var token = await getApiToken();
-    final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
-    final headers = {
-      if (token != null) 'Authorization': 'Bearer $token',
-      'Content-Type': 'application/json',
-      ...extraHeaders,
-    };
-    var res = await http
-        .post(Uri.parse(fullUrl), headers: headers, body: body)
-        .timeout(_kTimeout);
-    var refreshed = false;
-    if (res.statusCode == 401) {
-      refreshed = true;
-      final fresh = await refreshAccessToken();
-      if (fresh != null) {
-        final h2 = {
-          'Authorization': 'Bearer $fresh',
-          'Content-Type': 'application/json',
-          ...extraHeaders,
-        };
-        res = await http
-            .post(Uri.parse(fullUrl), headers: h2, body: body)
-            .timeout(_kTimeout);
-      }
-    }
-    await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
-    return res;
+  }) {
+    return babifixAuthPost(
+      url,
+      extraHeaders: extraHeaders,
+      body: body,
+      timeout: _kTimeout,
+    );
   }
 
   static Future<bool> isLoggedIn() async {
@@ -331,8 +205,12 @@ class BabifixUserStore {
       if (res.statusCode == 201) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final token = (data['token'] ?? data['access']) as String?;
+        final refreshToken = data['refresh'] as String?;
         if (token != null && token.isNotEmpty) {
           await _saveApiToken(token);
+          if (refreshToken != null && refreshToken.isNotEmpty) {
+            await _saveRefreshToken(refreshToken);
+          }
           await _saveAccountRole('prestataire');
           await saveProfile(
             name: name.trim(),
@@ -471,21 +349,20 @@ class BabifixUserStore {
   }
 
   static Future<void> logout() async {
+    await clearStoredSessionTokens();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kSession, false);
     await prefs.remove(_kRole);
-    await prefs.remove(_kApiToken);
-    await prefs.remove(_kRefreshToken);
     await prefs.remove(_kName);
     await prefs.remove(_kEmail);
     await prefs.remove(_kPhone);
     await prefs.remove(_kAddress);
     await prefs.remove(_kAvatarB64);
-    await _secureStorage.delete(key: _kApiToken);
-    await _secureStorage.delete(key: _kRefreshToken);
-    await _secureStorage.delete(key: _kName);
-    await _secureStorage.delete(key: _kEmail);
-    await _secureStorage.delete(key: _kPhone);
-    await _secureStorage.delete(key: _kAvatarB64);
+    try {
+      await _secureStorage.delete(key: _kName);
+      await _secureStorage.delete(key: _kEmail);
+      await _secureStorage.delete(key: _kPhone);
+      await _secureStorage.delete(key: _kAvatarB64);
+    } catch (_) {}
   }
 }

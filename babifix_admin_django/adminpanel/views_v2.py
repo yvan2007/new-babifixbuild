@@ -758,7 +758,7 @@ def api_auth_refresh_token(request):
         return JsonResponse({"error": "invalid_or_expired_token"}, status=401)
     from .auth import _is_user_active_and_role_ok
 
-    uid = token_payload.get("uid")
+    uid = token_payload.get("uid") or token_payload.get("user_id") or token_payload.get("sub")
     role = token_payload.get("role")
     if not _is_user_active_and_role_ok(uid, role):
         return JsonResponse({"error": "account_disabled"}, status=403)
@@ -1457,6 +1457,13 @@ def api_payment_quote(request, reference):
     if role != "admin" and not is_client and not is_presta:
         return JsonResponse({"error": "forbidden"}, status=403)
     quote = EscrowService.quote(res)
+    from .models import Devis as _Devis
+    _dev_obj = _Devis.objects.filter(pk=quote.devis_id).only("remise").first() if quote.devis_id else None
+    caution_ded = (
+        float(res.caution_montant or 0)
+        if getattr(res, "caution_deduite", False)
+        else 0.0
+    )
     return JsonResponse({
         "reference": res.reference,
         "reservation_id": res.id,
@@ -1465,19 +1472,23 @@ def api_payment_quote(request, reference):
         "devis_id": quote.devis_id,
         "devis_reference": quote.devis_reference,
         "total_devis": float(quote.total_devis),
+        "remise_artisan": float(getattr(_dev_obj, "remise", 0) or 0) if _dev_obj else 0.0,
+        "caution_deduite_montant": caution_ded,
+        "remise_fidelite": float(getattr(res, "remise_fidelite", 0) or 0),
         "commission_montant": float(quote.commission_montant),
         "commission_rate": quote.commission_rate,
         "net_prestataire": float(quote.net_prestataire),
         "amount_due_online": float(quote.amount_due),
+        "cash_minimum_surplus": float(quote.cash_minimum_surplus),
         "cash_remainder_due_to_provider": float(quote.cash_remainder),
         "acompte_valide": res.acompte_valide,
-        # Montant RÉELLEMENT versé en escrow à ce stade (acompte seul, ou
-        # acompte + solde) → permet d'afficher le VRAI montant détenu, pas le
-        # net complet supposé.
+        "solde_valide": bool(getattr(res, "solde_valide", False)),
+        # Montant REELLEMENT verse en escrow a ce stade (acompte seul, ou
+        # acompte + solde) : permet d'afficher le VRAI montant detenu.
         "montant_verse": float(res.montant_verse or 0),
         "montant_total": float(res.montant or 0),
-        # Opérateur Mobile Money choisi à la réservation → pré-rempli à l'écran
-        # de paiement (plus de double sélection).
+        # Operateur Mobile Money choisi a la reservation : pre-rempli a l'ecran
+        # de paiement (plus de double selection).
         "mobile_money_operator": res.mobile_money_operator or "",
         "funds_released_at": res.funds_released_at.isoformat() if res.funds_released_at else None,
     })

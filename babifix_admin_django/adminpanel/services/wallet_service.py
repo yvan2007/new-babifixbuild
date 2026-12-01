@@ -276,12 +276,14 @@ class WalletService:
             created_at__gte=start_day,
         ).aggregate(t=Sum("amount_fcfa"))["t"] or Decimal("0")
         if today_sum + amount_fcfa > daily_cap:
+            cap_str = f"{daily_cap:,.0f}".replace(",", " ")
+            today_str = f"{today_sum:,.0f}".replace(",", " ")
             return {
                 "error": "daily_cap",
                 "detail": (
                     f"Plafond journalier de retrait atteint "
-                    f"({daily_cap:,.0f} FCFA). Déjà demandé "
-                    f"aujourd'hui : {today_sum:,.0f} FCFA."
+                    f"({cap_str} FCFA). Deja demande "
+                    f"aujourd'hui : {today_str} FCFA."
                 ),
             }
 
@@ -343,10 +345,11 @@ class WalletService:
             from django.contrib.auth.models import User
             admin_ids = list(User.objects.filter(is_staff=True, is_active=True).values_list("id", flat=True))
             if admin_ids:
+                amt_str = f"{amount_fcfa:,.0f}".replace(",", " ")
                 _schedule(
                     admin_ids,
                     "BABIFIX : Demande de retrait",
-                    f"{prov.nom} demande un retrait de {amount_fcfa:,.0f} FCFA via {operator.upper()}",
+                    f"{prov.nom} demande un retrait de {amt_str} FCFA via {operator.upper()}",
                     {
                         "type": "wallet.withdrawal_pending",
                         "provider_id": str(prov.pk),
@@ -489,24 +492,25 @@ class WalletService:
         try:
             from adminpanel.push_dispatch import _schedule
 
+            amt_str = f"{tx.amount_fcfa:,.0f}".replace(",", " ")
             if tx.status == "success":
-                title = "BABIFIX : Retrait effectué"
+                title = "BABIFIX : Retrait effectue"
                 body = (
-                    f"Votre retrait de {tx.amount_fcfa:,.0f} FCFA via "
-                    f"{tx.operator.upper()} a été versé."
+                    f"Votre retrait de {amt_str} FCFA via "
+                    f"{tx.operator.upper()} a ete verse."
                 )
                 ev = "wallet.withdrawal_done"
             elif refunded or tx.status == "failed":
-                title = "BABIFIX : Retrait échoué"
+                title = "BABIFIX : Retrait echoue"
                 body = (
-                    f"Votre retrait de {tx.amount_fcfa:,.0f} FCFA a échoué. "
-                    f"Le montant a été recrédité sur votre solde."
+                    f"Votre retrait de {amt_str} FCFA a echoue. "
+                    f"Le montant a ete recredite sur votre solde."
                 )
                 ev = "wallet.withdrawal_failed"
             else:
                 title = "BABIFIX : Retrait en cours"
                 body = (
-                    f"Votre retrait de {tx.amount_fcfa:,.0f} FCFA est en cours "
+                    f"Votre retrait de {amt_str} FCFA est en cours "
                     f"de traitement."
                 )
                 ev = "wallet.withdrawal_processing"

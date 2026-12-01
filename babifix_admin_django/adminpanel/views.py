@@ -342,16 +342,25 @@ PROVIDER_HEAVY_B64_FIELDS = (
     "before_photos",
     "after_photos",
     "refusal_reason",
+    "portfolio_photos",
+    "kyc_cni_recto_url",
+    "kyc_cni_verso_url",
+    "kyc_selfie_url",
+    "kyc_image_hashes",
 )
 
 
 def _bootstrap_data():
     """Toujours : parametres systeme + contenu vitrine (mis en cache worker). Le reste = option demo."""
+    import sys
+    from django.conf import settings as _s
     from django.core.cache import cache
 
+    is_testing = bool(getattr(_s, "TESTING", False)) or ("test" in sys.argv)
     try:
-        if cache.get("babifix:bootstrapped:v1") and SystemSetting.objects.filter(pk=1).exists():
-            return
+        if cache.get("babifix:bootstrapped:v1"):
+            if not is_testing or SystemSetting.objects.filter(pk=1).exists():
+                return
     except Exception:
         pass
     SystemSetting.objects.get_or_create(pk=1)
@@ -894,18 +903,30 @@ def _provider_distance_km(client_lat, client_lon, provider):
         return None
 
 
-def _services_from_db(request=None, client_lat=None, client_lon=None):
+def _services_from_db(
+    request=None,
+    client_lat=None,
+    client_lon=None,
+    providers=None,
+    tier_configs=None,
+):
     """
-    Prestataires validés uniquement  :  aucune donnée fictive.
-    Prix = tarif_horaire (FCFA) saisi par le prestataire ; 0 si non défini.
-    Note = moyenne réelle uniquement (sinon 0).
+    Prestataires valides uniquement : aucune donnee fictive.
+    Prix = tarif_horaire (FCFA) saisi par le prestataire ; 0 si non defini.
+    Note = moyenne reelle uniquement (sinon 0).
     Si client_lat/client_lon fournis, calcule et inclut distance_km.
     """
-    qs = (
-        Provider.objects.filter(statut=Provider.Status.VALID, is_approved=True)
-        .select_related("category")
-        .defer(*PROVIDER_HEAVY_B64_FIELDS)
-    )
+    if providers is not None:
+        qs = [p for p in providers if getattr(p, "is_approved", True)]
+    else:
+        qs = (
+            Provider.objects.filter(statut=Provider.Status.VALID, is_approved=True, is_deleted=False)
+            .select_related("category")
+            .defer(*PROVIDER_HEAVY_B64_FIELDS)
+        )
+    if tier_configs is None:
+        from .services.platform_config_service import get_dynamic_tier_configs
+        tier_configs = get_dynamic_tier_configs()
     out = []
     colors = ["#244B5A", "#2A3340", "#3A2F43", "#303D2F"]
     for p in qs:
@@ -915,7 +936,7 @@ def _services_from_db(request=None, client_lat=None, client_lon=None):
         spec = _normalize_category_key(cat_label)
         base_price = 0
         dist_km = _provider_distance_km(client_lat, client_lon, p)
-        elite = _compute_provider_elite_profile(p, dist_km)
+        elite = _compute_provider_elite_profile(p, dist_km, tier_configs=tier_configs)
         stars = round(float(elite["average_rating_num"]), 1)
         out.append(
             {
@@ -4343,7 +4364,21 @@ def api_client_home(request):
     _bootstrap_data()
     clat = request.GET.get("lat")
     clon = request.GET.get("lon")
-    services = _services_from_db(request, client_lat=clat, client_lon=clon)
+    from .services.platform_config_service import get_dynamic_tier_configs
+
+    _tier_cfgs = get_dynamic_tier_configs()
+    _all_valid_providers = list(
+        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
+        .select_related("category", "user")
+        .defer(*PROVIDER_HEAVY_B64_FIELDS)
+    )
+    services = _services_from_db(
+        request,
+        client_lat=clat,
+        client_lon=clon,
+        providers=_all_valid_providers,
+        tier_configs=_tier_cfgs,
+    )
     uid = request.api_user_id
     user = User.objects.filter(id=uid).first()
     client_name = (user.get_full_name() or user.username) if user else ""
@@ -4541,14 +4576,6 @@ def api_client_home(request):
         for mid, path, label in PAYMENT_METHOD_STATIC
     ]
     recent_providers = []
-    _all_valid_providers = list(
-        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
-        .select_related("category", "user")
-        .defer(*PROVIDER_HEAVY_B64_FIELDS)
-    )
-    from .services.platform_config_service import get_dynamic_tier_configs
-
-    _tier_cfgs = get_dynamic_tier_configs()
     _scored_providers = []
     for p in _all_valid_providers:
         dist_km = _provider_distance_km(clat, clon, p)
@@ -6874,7 +6901,9 @@ def api_prestataire_requests(request):
             "message": (prov.refusal_reason or "Compte suspendu.").strip(),
         })
 
-    queryset = Reservation.objects.all()
+    queryset = Reservation.objects.select_related("assigned_provider").defer(
+        *[f"assigned_provider__{f}" for f in PROVIDER_HEAVY_B64_FIELDS]
+    )
     if prov:
         from .services.sos_service import find_sector_sos_providers
         now_sos = timezone.now()
@@ -6898,30 +6927,36 @@ def api_prestataire_requests(request):
         )
     if status:
         queryset = queryset.filter(statut=status)
-    # Filtre optionnel par référence (récupération fiable d'une résa précise,
-    # ex. écran « En attente de paiement »  :  évite le faux 404 dû à la pagination).
+    statut_in = (request.GET.get("statut_in") or "").strip()
+    if statut_in:
+        allowed_st = [s.strip() for s in statut_in.split(",") if s.strip()]
+        if allowed_st:
+            queryset = queryset.filter(statut__in=allowed_st)
+    # Filtre optionnel par reference (recuperation fiable d'une resa precise,
+    # ex. ecran « En attente de paiement » : evite le faux 404 du a la pagination).
     ref_filter = request.GET.get("reference")
     if ref_filter:
         queryset = queryset.filter(reference=ref_filter)
     # SOS actifs non reclames en priorite tout en haut, puis plus recentes d'abord
     queryset = queryset.order_by("-sos_mode", "-id")
 
-    # Pré-fetch des réservations déjà notées par le prestataire (évite N+1) →
-    # permet à l'app de masquer « Évaluer le client » une fois la note posée.
+    # Pre-fetch des reservations deja noteed par le prestataire (evite N+1)
     from .models import ClientRating as _ClientRating
 
+    page_items = list(queryset[:100])
+    page_ids = [it.id for it in page_items]
     _rated_ids = set(
-        _ClientRating.objects.filter(reservation__in=queryset[:100]).values_list(
+        _ClientRating.objects.filter(reservation_id__in=page_ids).values_list(
             "reservation_id", flat=True
         )
     )
     data = []
-    for item in queryset[:100]:
+    for item in page_items:
         prov_obj = item.assigned_provider
         ravg = (
             round(float(prov_obj.average_rating), 1)
             if prov_obj and prov_obj.rating_count
-            else 4.7
+            else 0.0
         )
         client_text = (
             item.description_probleme or item.client_message or ""
@@ -7041,9 +7076,19 @@ def api_prestataire_requests(request):
                 "payment_type": item.payment_type,
                 "mobile_money_operator": item.mobile_money_operator or "",
                 "cash_flow_status": item.cash_flow_status,
-                # Acompte versé par le client ? Permet de griser le bouton
-                # « Démarrer » tant que l'acompte n'est pas reçu.
+                # Acompte / solde valides ? Permet de griser Demarrer et de garder
+                # les missions especes actives tant que la reception n'est pas confirmee.
                 "acompte_valide": bool(item.acompte_valide),
+                "solde_valide": bool(item.solde_valide),
+                "cash_client_declared_at": item.cash_client_declared_at.isoformat()
+                if item.cash_client_declared_at
+                else None,
+                "cash_prestataire_confirmed_at": item.cash_prestataire_confirmed_at.isoformat()
+                if item.cash_prestataire_confirmed_at
+                else None,
+                "client_confirme_prestation_at": item.client_confirme_prestation_at.isoformat()
+                if item.client_confirme_prestation_at
+                else None,
                 # Date prévue choisie par le client (créneau). Sert à afficher
                 # « Disponible dans X jours » et à n'autoriser « Démarrer » que le
                 # jour J.
@@ -7323,6 +7368,7 @@ def api_prestataire_ratings(request):
     return JsonResponse(
         {
             "items": items,
+            "results": items,
             "average_rating": float(prov.average_rating or 0),
             "rating_count": prov.rating_count or 0,
         }
@@ -7542,7 +7588,11 @@ def api_prestataire_earnings(request):
     else:
         qs = Payment.objects.none()
 
-    # Filtrage par période via created_at
+    # Exclure les frais d'abonnement Premium et les cautions de visite :
+    # seuls les paiements de prestations comptent dans les gains du prestataire.
+    qs = qs.exclude(reference__startswith="PREMIUM-").exclude(reference__startswith="CAUTION-")
+
+    # Filtrage par periode via created_at
     from datetime import timedelta
     now = timezone.now()
     if period == "day":
@@ -7556,78 +7606,121 @@ def api_prestataire_earnings(request):
     if since is not None:
         qs = qs.filter(created_at__gte=since)
 
+    # Agregation complete (non tronquee aux 20 derniers elements)
+    all_rows = list(
+        qs.select_related("reservation").order_by("-created_at", "-id")
+    )
     gross_total = Decimal("0")
     commission_total = Decimal("0")
     net_total = Decimal("0")
 
     transactions = []
-    for x in qs.order_by("-created_at", "-id")[:20]:
+    for idx, x in enumerate(all_rows):
         m = _safe_decimal(x.montant)
         c = _safe_decimal(x.commission)
-        net = m - c
+        net = max(Decimal("0"), m - c)
         gross_total += m
         commission_total += c
         net_total += net
-        transactions.append(
-            {
-                "client": x.client,
-                "service": "Prestation",
-                "gross": str(m.quantize(Decimal("1"))),
-                "commission": str(c.quantize(Decimal("1"))),
-                "net": str(net.quantize(Decimal("1"))),
-                "status": x.etat,
-            }
-        )
+        if idx < 50:
+            res_obj = getattr(x, "reservation", None)
+            svc_title = (
+                getattr(res_obj, "title", "") or getattr(res_obj, "reference", "") or "Prestation"
+                if res_obj
+                else "Prestation"
+            )
+            net_int = int(net.quantize(Decimal("1")))
+            transactions.append(
+                {
+                    "date": x.created_at.strftime("%Y-%m-%d") if x.created_at else "",
+                    "client": x.client or "Client",
+                    "service": svc_title,
+                    "gross": str(int(m.quantize(Decimal("1")))),
+                    "commission": str(int(c.quantize(Decimal("1")))),
+                    "net": str(net_int),
+                    "amount": str(net_int),
+                    "status": "Paye" if x.etat == Payment.State.COMPLETE else x.etat,
+                }
+            )
+
+    # Courbe mensuelle exacte (6 derniers mois calendaires) pour EarningsScreen
+    chart_points = _compute_monthly_chart_points(name, prov=prov)
 
     return JsonResponse({
         "summary": {
-            "gross": int(gross_total),
-            "commission": int(commission_total),
-            "net": int(net_total),
-            "count": len(transactions),
+            "gross": int(gross_total.quantize(Decimal("1"))),
+            "commission": int(commission_total.quantize(Decimal("1"))),
+            "net": int(net_total.quantize(Decimal("1"))),
+            "count": len(all_rows),
         },
+        "chart": [
+            {"label": item["label"], "value": item["total_amount"]}
+            for item in chart_points
+        ],
         "transactions": transactions,
     })
 
 
-def _earnings_monthly_chart(prestataire_nom: str, prov=None) -> JsonResponse:
-    """Retourne les 6 derniers mois de revenus complets pour le graphique du dashboard."""
-    from datetime import timedelta
+def _shift_month_start(dt, months_back: int):
+    """Decale exactement d'un nombre entier de mois calendaires (sans derive 30j)."""
+    total_months = (dt.year * 12 + (dt.month - 1)) - months_back
+    year = total_months // 12
+    month = (total_months % 12) + 1
+    return dt.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _compute_monthly_chart_points(prestataire_nom: str, prov=None) -> list[dict]:
+    """Calcule les gains nets des 6 derniers mois calendaires en 1 requete SQL."""
     now = timezone.now()
-    months = []
-    for i in range(5, -1, -1):
-        month_start = now.replace(day=1) - timedelta(days=30 * i)
-        month_start = month_start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        if i > 0:
-            month_end = month_start + timedelta(days=32)
-            month_end = month_end.replace(day=1) - timedelta(seconds=1)
-        else:
-            month_end = now
-        label = _month_label(month_start)
-        total = Decimal("0")
-        if prov is not None:
-            qs = Payment.objects.filter(
+    starts = [_shift_month_start(now, i) for i in range(5, -1, -1)]
+    oldest = starts[0]
+    buckets = {(s.year, s.month): Decimal("0") for s in starts}
+
+    if prov is not None:
+        qs = (
+            Payment.objects.filter(
                 Q(reservation__assigned_provider=prov) | Q(prestataire=prestataire_nom),
                 etat=Payment.State.COMPLETE,
-                created_at__gte=month_start,
-                created_at__lte=month_end,
-            ).distinct()
-        elif prestataire_nom:
-            qs = Payment.objects.filter(
+                created_at__gte=oldest,
+            )
+            .exclude(reference__startswith="PREMIUM-")
+            .exclude(reference__startswith="CAUTION-")
+            .distinct()
+        )
+    elif prestataire_nom:
+        qs = (
+            Payment.objects.filter(
                 prestataire=prestataire_nom,
                 etat=Payment.State.COMPLETE,
-                created_at__gte=month_start,
-                created_at__lte=month_end,
+                created_at__gte=oldest,
             )
-        else:
-            qs = Payment.objects.none()
-        for p in qs:
-            total += _safe_decimal(p.montant) - _safe_decimal(p.commission)
-        months.append({
-            "label": label,
-            "total_amount": int(total),
-        })
-    return JsonResponse({"months": months})
+            .exclude(reference__startswith="PREMIUM-")
+            .exclude(reference__startswith="CAUTION-")
+        )
+    else:
+        qs = Payment.objects.none()
+
+    for p in qs.only("montant", "commission", "created_at"):
+        if not p.created_at:
+            continue
+        dt_local = timezone.localtime(p.created_at) if timezone.is_aware(p.created_at) else p.created_at
+        key = (dt_local.year, dt_local.month)
+        if key in buckets:
+            net = max(Decimal("0"), _safe_decimal(p.montant) - _safe_decimal(p.commission))
+            buckets[key] += net
+
+    return [
+        {
+            "label": _month_label(s),
+            "total_amount": int(buckets[(s.year, s.month)].quantize(Decimal("1"))),
+        }
+        for s in starts
+    ]
+
+
+def _earnings_monthly_chart(prestataire_nom: str, prov=None) -> JsonResponse:
+    """Retourne les 6 derniers mois de revenus complets pour le graphique du dashboard."""
+    return JsonResponse({"months": _compute_monthly_chart_points(prestataire_nom, prov=prov)})
 
 
 def _month_label(dt) -> str:
@@ -7751,7 +7844,21 @@ def api_prestataire_me(request):
     """Profil prestataire + stats reelles (sans donnees de demo)."""
     _bootstrap_data()
     uid = request.api_user_id
-    prov = Provider.objects.select_related("category", "user").filter(user_id=uid).first()
+    prov = (
+        Provider.objects.select_related("category", "user")
+        .defer(
+            "cni_verso_url",
+            "video_intro_url",
+            "auto_check_result",
+            "before_photos",
+            "after_photos",
+            "portfolio_photos",
+            "kyc_cni_verso_url",
+            "kyc_image_hashes",
+        )
+        .filter(user_id=uid)
+        .first()
+    )
     if not prov:
         return JsonResponse(
             {"error": "no_provider_profile", "provider": None}, status=404
@@ -7765,26 +7872,80 @@ def api_prestataire_me(request):
     from django.db.models import Count, Sum
 
     month_ago = timezone.now() - timedelta(days=30)
-    monthly_payments = Payment.objects.filter(
-        prestataire=prov.nom, created_at__gte=month_ago
+    # Paiements de prestations uniquement (COMPLETE, hors abonnements PREMIUM-*
+    # et cautions de visite CAUTION-*). Matching par assigned_provider ou nom.
+    base_mission_payments = (
+        Payment.objects.filter(
+            Q(reservation__assigned_provider=prov) | Q(prestataire=prov.nom),
+            etat=Payment.State.COMPLETE,
+        )
+        .exclude(reference__startswith="PREMIUM-")
+        .exclude(reference__startswith="CAUTION-")
+        .distinct()
     )
-    # « Gains » = ce que le prestataire touche réellement = NET (brut - commission
-    # BABIFIX). Agregation SQL directe pour eviter la boucle Python.
+    monthly_payments = base_mission_payments.filter(created_at__gte=month_ago)
     pay_agg = monthly_payments.aggregate(
         gross=Sum("montant"),
         comm=Sum("commission"),
         cnt=Count("id"),
     )
-    pay_sum = _safe_decimal(pay_agg.get("gross")) - _safe_decimal(pay_agg.get("comm"))
+    pay_sum = max(
+        Decimal("0"),
+        _safe_decimal(pay_agg.get("gross")) - _safe_decimal(pay_agg.get("comm")),
+    )
     monthly_payments_count = int(pay_agg.get("cnt") or 0)
+
+    all_pay_agg = base_mission_payments.aggregate(
+        gross=Sum("montant"),
+        comm=Sum("commission"),
+    )
+    gains_total = max(
+        Decimal("0"),
+        _safe_decimal(all_pay_agg.get("gross")) - _safe_decimal(all_pay_agg.get("comm")),
+    )
     cat = prov.category
 
-    # ── Fiabilité + avertissement anti-contournement (Phase 5) ──────────────
-    from .models import PlatformConfig as _PC
-    _cfg = _PC.get_solo()
-    _seuil = int(getattr(_cfg, "fiabilite_seuil", 40) or 40)
+    # Comptages reservations agreges en 1 seule requete SQL (zero N+1)
+    _active_statuses = [
+        "DEMANDE_ENVOYEE",
+        "VISITE_DIAGNOSTIC",
+        "DEVIS_EN_COURS",
+        "DEVIS_ENVOYE",
+        "DEVIS_ACCEPTE",
+        "En attente",
+        "Confirmee",
+        "En cours",
+        "INTERVENTION_EN_COURS",
+        "En attente client",
+    ]
+    _cash_pending_q = (
+        Q(statut="Terminee", payment_type=Reservation.PaymentType.ESPECES, solde_valide=False)
+        & ~Q(cash_flow_status=Reservation.CashFlowStatus.VALIDATED)
+    )
+    res_agg = qs.aggregate(
+        total_non_cancelled=Count("id", filter=~Q(statut="Annulee")),
+        actives=Count("id", filter=Q(statut__in=_active_statuses) | _cash_pending_q),
+        terminees=Count(
+            "id",
+            filter=Q(statut="Terminee") & ~_cash_pending_q,
+        ),
+        suspectes=Count("id", filter=Q(visite_suspecte=True)),
+    )
+    _reservations_total = int(res_agg.get("total_non_cancelled") or 0)
+    _reservations_actives = int(res_agg.get("actives") or 0)
+    _prestations_terminees = int(res_agg.get("terminees") or 0)
+    _taux_completion = (
+        round((_prestations_terminees * 100) / _reservations_total)
+        if _reservations_total > 0
+        else 100
+    )
+
+    # Fiabilite + avertissement anti-contournement (Phase 5)
+    from .services.platform_config_service import get_runtime_configs
+    _, _rt_cfg = get_runtime_configs()
+    _seuil = int(getattr(_rt_cfg, "fiabilite_seuil", 40) or 40)
     _score = int(getattr(prov, "fiabilite_score", 100) or 100)
-    _suspectes = qs.filter(visite_suspecte=True).count()
+    _suspectes = int(res_agg.get("suspectes") or 0)
 
     if _score >= 80:
         _niveau, _niveau_code = "Excellent", "excellent"
@@ -7916,22 +8077,16 @@ def api_prestataire_me(request):
                 # même que celui réellement appliqué au devis → l'éditeur de
                 # devis l'affiche au lieu d'un 18% figé.
                 "commission_rate_effective": _commission_rate_pct_for(prov),
+                "solde_wallet_fcfa": int(_safe_decimal(getattr(prov, "solde_fcfa", 0)).quantize(Decimal("1"))),
             },
             "stats": {
-                "reservations_total": qs.count(),
-                "reservations_actives": qs.filter(
-                    statut__in=[
-                        "DEMANDE_ENVOYEE",
-                        "DEVIS_EN_COURS",
-                        "DEVIS_ENVOYE",
-                        "DEVIS_ACCEPTE",
-                        "En attente",
-                        "Confirmee",
-                        "En cours",
-                    ]
-                ).count(),
-                "prestations_terminees": qs.filter(statut="Terminee").count(),
-                "chiffre_paiements": int(pay_sum),
+                "reservations_total": _reservations_total,
+                "reservations_actives": _reservations_actives,
+                "prestations_terminees": _prestations_terminees,
+                "taux_completion": _taux_completion,
+                "chiffre_paiements": int(pay_sum.quantize(Decimal("1"))),
+                "gains_total_fcfa": int(gains_total.quantize(Decimal("1"))),
+                "solde_wallet_fcfa": int(_safe_decimal(getattr(prov, "solde_fcfa", 0)).quantize(Decimal("1"))),
                 "nb_paiements": monthly_payments_count,
             },
             "fiabilite": _fiabilite,
@@ -8731,6 +8886,32 @@ def api_client_declare_cash(request, reference):
             ]
         )
         Notification.objects.create(title=f"Client a declare paiement especes: {reference}")
+        prov_user_id = (
+            res.assigned_provider.user_id
+            if res.assigned_provider_id and getattr(res.assigned_provider, "user_id", None)
+            else None
+        )
+        if prov_user_id:
+            Notification.objects.create(
+                user_id=prov_user_id,
+                title=f"Paiement especes declare ({reference})",
+                body="Le client a declare vous avoir remis les especes. Glissez pour confirmer la reception.",
+                notif_type=Notification.NotifType.PAYMENT,
+                reference=res.reference,
+            )
+            try:
+                from .realtime import broadcast_prestataire_user
+                broadcast_prestataire_user(
+                    prov_user_id,
+                    "reservation.cash_declared",
+                    {
+                        "reference": res.reference,
+                        "cash_flow_status": res.cash_flow_status,
+                        "status": res.statut,
+                    },
+                )
+            except Exception:
+                pass
     return JsonResponse({"ok": True, "cash_flow_status": res.cash_flow_status})
 
 
@@ -8775,13 +8956,19 @@ def api_prestataire_confirm_cash(request, reference):
         res.cash_flow_status = Reservation.CashFlowStatus.VALIDATED
         res.solde_valide = True
         ref_pay = f"PAY-CASH-{res.reference}"
-        # Le presta a reçu en CASH le NET (= total − commission). La commission a
-        # déjà été encaissée en ligne via l'acompte espèces → ici commission = 0
-        # pour ne PAS la compter deux fois. montant = net réellement reçu.
-        commission_val = res.commission or Decimal("0")
-        net_cash = res.montant_restant if res.montant_restant else (
-            (res.montant or Decimal("0")) - commission_val
-        )
+        # Le presta a recu en CASH le solde especes (= net - eventuel surplus minimum en ligne).
+        # La commission a deja ete encaissee en ligne via l'acompte especes -> ici commission = 0
+        # pour ne PAS la compter deux fois. montant = cash reellement recu.
+        from .services.escrow_service import EscrowService
+        _q_cash = EscrowService.quote(res)
+        commission_val = _q_cash.commission_montant if _q_cash.devis_id else (res.commission or Decimal("0"))
+        if _q_cash.devis_id:
+            net_cash = _q_cash.cash_remainder
+        elif res.montant_restant:
+            net_cash = res.montant_restant
+        else:
+            net_cash = max(Decimal("0"), (res.montant or Decimal("0")) - commission_val)
+        res.commission = commission_val
         payment, created = Payment.objects.get_or_create(
             reference=ref_pay,
             defaults={
@@ -8803,13 +8990,24 @@ def api_prestataire_confirm_cash(request, reference):
             "cash_prestataire_confirmed_at", "cash_admin_validated_at",
             "cash_flow_status", "solde_valide", "commission",
         ])
-        # Enregistrer la commission en PlatformRevenue et créditer
-        # le surplus éventuel dans le wallet du prestataire
+        # Enregistrer la commission en PlatformRevenue et crediter
+        # le surplus eventuel dans le wallet du prestataire
         try:
             from .services.escrow_service import EscrowService
             EscrowService.release_funds(res)
         except Exception as exc:
             logger.exception("release_funds auto-cash %s: %s", res.reference, exc)
+        # Attribuer points fidelite client + bonus parrainage 1ere prestation
+        try:
+            from .services.fidelite_service import FideliteService
+            from .services.referral_service import ReferralService
+            FideliteService.award_for_reservation(res)
+            if res.client_user_id:
+                ReferralService.validate_first_booking_reward(res.client_user)
+            if res.assigned_provider_id and getattr(res.assigned_provider, "user_id", None):
+                ReferralService.validate_first_booking_reward(res.assigned_provider.user)
+        except Exception:
+            logger.warning("fidelite/referral award cash %s failed", res.reference, exc_info=True)
     # Reçu détaillé au prestataire : preuve + traçabilité (montant total,
     # commission BABIFIX déjà prélevée en ligne, net reçu en espèces).
     _schedule(
@@ -10346,6 +10544,17 @@ def api_client_confirmer_travaux(request, reference):
             logger.info("release_funds %s: %s", res.reference, escrow_result)
         except Exception as exc:
             logger.exception("release_funds %s: %s", res.reference, exc)
+        try:
+            from .services.fidelite_service import FideliteService
+            from .services.referral_service import ReferralService
+
+            FideliteService.award_for_reservation(res)
+            if res.client_user_id:
+                ReferralService.validate_first_booking_reward(res.client_user)
+            if res.assigned_provider_id and getattr(res.assigned_provider, "user_id", None):
+                ReferralService.validate_first_booking_reward(res.assigned_provider.user)
+        except Exception:
+            logger.warning("fidelite/referral award %s failed", res.reference, exc_info=True)
 
     return JsonResponse(
         {
@@ -10947,10 +11156,11 @@ def api_reservation_devis(request, reference):
                 "heure_debut": str(devis.heure_debut) if devis.heure_debut else None,
                 "heure_fin": str(devis.heure_fin) if devis.heure_fin else None,
                 "sous_total": float(devis.sous_total),
+                "remise": float(devis.remise or 0),
                 "commission_rate": devis.commission_rate,
                 "commission_montant": float(devis.commission_montant),
                 "total_ttc": float(devis.total_ttc),
-                "net_prestataire": float(devis.sous_total - devis.commission_montant),
+                "net_prestataire": float(devis.net_prestataire),
                 "note_prestataire": devis.note_prestataire,
                 "photos_prestataire": devis.photos_prestataire or [],
                 "refus_motif": devis.refus_motif or "",
@@ -11032,48 +11242,10 @@ def api_client_accept_devis(request, reference):
 
         res.statut = Reservation.Status.DEVIS_ACCEPTE
         res.address_is_approximate = False
-        # Caution déductible : si une caution de visite a été réglée, on la déduit
-        # du montant à payer (elle a déjà été encaissée). Une seule fois.
-        final_montant = devis.total_ttc
         update_fields = ["statut", "montant", "commission", "address_is_approximate"]
-        if res.caution_payee and not res.caution_deduite and res.caution_montant:
-            from decimal import Decimal
-            final_montant = devis.total_ttc - res.caution_montant
-            if final_montant < Decimal("0"):
-                final_montant = Decimal("0")
-            res.caution_deduite = True
-            update_fields.append("caution_deduite")
 
-        # ── Fidélité : applique le crédit du client comme REMISE (BABIFIX absorbe) ──
-        # Plafonnée à la commission du devis → le revenu BABIFIX ne devient jamais
-        # négatif et le prestataire touche toujours son net plein. Uniquement hors
-        # espèces (l'escrow porte la remise sur les paiements mobiles).
-        from decimal import Decimal as _D2
-        try:
-            if (
-                res.payment_type != Reservation.PaymentType.ESPECES
-                and not res.remise_fidelite
-                and res.client_user_id
-            ):
-                prof = UserProfile.objects.select_for_update().filter(user_id=res.client_user_id).first()
-                credit = _D2(str(getattr(prof, "fidelite_credit_fcfa", 0) or 0)) if prof else _D2("0")
-                if credit > 0 and prof:
-                    commission = _D2(str(devis.commission_montant or 0))
-                    cap = commission if commission < final_montant else final_montant
-                    applied = credit if credit < cap else cap
-                    if applied > 0:
-                        res.remise_fidelite = applied
-                        update_fields.append("remise_fidelite")
-                        prof.fidelite_credit_fcfa = credit - applied
-                        prof.save(update_fields=["fidelite_credit_fcfa"])
-                        final_montant = final_montant - applied
-                        if final_montant < _D2("0"):
-                            final_montant = _D2("0")
-        except Exception:
-            logger.warning("fidelite remise apply failed for %s", res.reference, exc_info=True)
-
-        res.montant = final_montant
-        res.commission = devis.commission_montant
+        # 1. Plafond KYC d'intervention : bascule automatique en MOBILE_MONEY
+        # AVANT le calcul des remises afin que tout le flux soit coherent.
         if devis.prestataire_id:
             from decimal import Decimal as _DecCeiling
             plaf_acc = _DecCeiling(str(getattr(devis.prestataire, "plafond_intervention_fcfa", 100000) or 100000))
@@ -11081,6 +11253,64 @@ def api_client_accept_devis(request, reference):
                 res.payment_type = Reservation.PaymentType.MOBILE_MONEY
                 if "payment_type" not in update_fields:
                     update_fields.append("payment_type")
+
+        # 2. Caution deductible : si une caution de visite a ete reglee, on la
+        # deduit une seule fois du montant a payer.
+        from decimal import Decimal as _D2, ROUND_HALF_UP as _RHU
+        final_montant = _D2(str(devis.total_ttc or 0))
+        if res.caution_payee and not res.caution_deduite and res.caution_montant:
+            final_montant = final_montant - _D2(str(res.caution_montant))
+            if final_montant < _D2("0"):
+                final_montant = _D2("0")
+            res.caution_deduite = True
+            update_fields.append("caution_deduite")
+
+        # 3. Commission reconciliee sur le reste reel apres caution (coherente avec EscrowService).
+        comm_rate_pct = _D2(str(devis.commission_rate or 18))
+        reconciled_comm = (final_montant * comm_rate_pct / _D2("100")).quantize(_D2("1"), rounding=_RHU)
+
+        # 4. Fidelite & parrainage client (BABIFIX absorbe dans sa commission,
+        # le net prestataire reste 100 % intact). Applique pour Mobile Money ET Especes.
+        try:
+            if not res.remise_fidelite and res.client_user_id and reconciled_comm > 0:
+                prof = UserProfile.objects.select_for_update().filter(user_id=res.client_user_id).first()
+                remise_totale = _D2("0")
+
+                # 4a. Remise automatique de palier fidelite (Argent 5% / Or 10% / Platine 15% sur commission)
+                from .views_finance import FIDELITE_NIVEAUX
+                completed_cnt = Reservation.objects.filter(
+                    client_user_id=res.client_user_id,
+                    statut=Reservation.Status.DONE,
+                ).count()
+                tier_pct = 0
+                for seuil_min, _nom_niv, _col_niv, red_pct in FIDELITE_NIVEAUX:
+                    if completed_cnt >= seuil_min:
+                        tier_pct = int(red_pct or 0)
+                if tier_pct > 0:
+                    tier_discount = (reconciled_comm * _D2(str(tier_pct)) / _D2("100")).quantize(_D2("1"), rounding=_RHU)
+                    remise_totale += tier_discount
+
+                # 4b. Credit fidelite / parrainage disponible dans le profil client
+                credit = _D2(str(getattr(prof, "fidelite_credit_fcfa", 0) or 0)) if prof else _D2("0")
+                max_cap = reconciled_comm if reconciled_comm < final_montant else final_montant
+                remaining_room = max(_D2("0"), max_cap - remise_totale)
+                credit_used = min(credit, remaining_room) if (credit > 0 and prof) else _D2("0")
+                if credit_used > 0 and prof:
+                    prof.fidelite_credit_fcfa = credit - credit_used
+                    prof.save(update_fields=["fidelite_credit_fcfa"])
+                    remise_totale += credit_used
+
+                if remise_totale > max_cap:
+                    remise_totale = max_cap
+                if remise_totale > 0:
+                    res.remise_fidelite = remise_totale
+                    update_fields.append("remise_fidelite")
+                    final_montant = max(_D2("0"), final_montant - remise_totale)
+        except Exception:
+            logger.warning("fidelite remise apply failed for %s", res.reference, exc_info=True)
+
+        res.montant = final_montant
+        res.commission = reconciled_comm
         res.save(update_fields=update_fields)
 
     # Met à jour la carte devis du fil + ajoute un événement système clair.

@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../models/babifix_models.dart';
 import '../../services/babifix_api.dart';
 import '../../shared/services/babifix_user_store.dart';
@@ -29,8 +29,9 @@ class _PrestataireEscrowPaymentsScreenState
   String? _error;
   List<_EscrowEntry> _entries = [];
 
-  double get _totalLocked =>
-      _entries.fold<double>(0, (s, e) => s + e.netExpected);
+  double get _totalLocked => _entries
+      .where((e) => !e.quote.isCash && e.quote.acompteValide && e.quote.fundsReleasedAt == null)
+      .fold<double>(0, (s, e) => s + e.netExpected);
 
   @override
   void initState() {
@@ -348,7 +349,6 @@ class _EscrowCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ph = entry.phase;
-    final fmt = NumberFormat.decimalPattern('fr_FR');
     final surface = BabifixDesign.surfaceOf(context);
     final border = BabifixDesign.borderOf(context);
     final text = BabifixDesign.textPrimaryOf(context);
@@ -408,7 +408,7 @@ class _EscrowCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    '${fmt.format(entry.netExpected.round())} F',
+                    formatFcfa(entry.netExpected.round()),
                     style: BabifixDesign.amountStyle(
                       color: BabifixDesign.success,
                       fontSize: 15.5,
@@ -474,7 +474,7 @@ class _EscrowCard extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Cash : ${fmt.format(entry.quote.cashRemainderDueToProvider.round())} F a percevoir sur place',
+                      'Cash : ${formatFcfa(entry.quote.cashRemainderDueToProvider.round())} a percevoir sur place',
                       style: const TextStyle(
                         fontSize: 11,
                         color: BabifixDesign.ciOrange,

@@ -290,8 +290,8 @@ def api_premium_subscribe(request):
 @require_GET
 def api_premium_calculator(request):
     """
-    Calcule, à partir de l'activité réelle (GMV des 30 derniers jours), l'intérêt
-    économique de chaque palier payant et la formule recommandée pour ce prestataire.
+    Calcule, a partir de l'activite reelle (GMV des 30 derniers jours) ou d'un
+    chiffre d'affaires simule (?ca=...), l'interet economique de chaque palier.
     """
     from .services.provider_subscription_service import ProviderSubscriptionService
 
@@ -299,7 +299,20 @@ def api_premium_calculator(request):
     if not provider:
         return JsonResponse({"error": "provider_not_found"}, status=404)
 
-    return JsonResponse(ProviderSubscriptionService.profitability(provider), status=200)
+    sim_gmv = None
+    raw_ca = (request.GET.get("ca") or "").strip()
+    if raw_ca:
+        try:
+            parsed_ca = float(raw_ca)
+            if parsed_ca >= 0:
+                sim_gmv = parsed_ca
+        except (ValueError, TypeError):
+            pass
+
+    return JsonResponse(
+        ProviderSubscriptionService.profitability(provider, simulated_gmv=sim_gmv),
+        status=200,
+    )
 
 
 # =============================================================================
@@ -749,7 +762,7 @@ def api_admin_validate_withdrawal(request, tx_id):
         _schedule(
             [tx.provider.user_id],
             "BABIFIX : Retrait effectué",
-            f"Votre retrait de {tx.amount_fcfa:,.0f} FCFA via {tx.operator.upper()} a été traité.",
+            f"Votre retrait de {tx.amount_fcfa:,.0f} FCFA via {tx.operator.upper()} a ete traite.".replace(",", " "),
             {
                 "type": "wallet.withdrawal_done",
                 "tx_id": str(tx.pk),
@@ -826,9 +839,10 @@ def api_client_devis_compare(request, reference):
             "heure_debut": d.heure_debut.isoformat() if d.heure_debut else None,
             "heure_fin": d.heure_fin.isoformat() if d.heure_fin else None,
             "sous_total": float(d.sous_total),
+            "remise": float(d.remise or 0),
             "commission": float(d.commission_montant),
             "total_ttc": float(d.total_ttc),
-            "net_prestataire": float(d.sous_total - d.commission_montant),
+            "net_prestataire": float(d.net_prestataire),
             "note_prestataire": d.note_prestataire,
             "validite_jours": d.validite_jours,
             "lignes": lignes,
@@ -879,5 +893,5 @@ def api_urgence_preview(request):
         "surcharge_pct": URGENCE_SURCHARGE_PCT,
         "surcharge_fcfa": float(surcharge),
         "total_avec_urgence": float(total),
-        "message": f"Demande urgente : +{URGENCE_SURCHARGE_PCT}% ({surcharge:,.0f} FCFA)",
+        "message": f"Demande urgente : +{URGENCE_SURCHARGE_PCT}% ({surcharge:,.0f} FCFA)".replace(",", " "),
     }, status=200)

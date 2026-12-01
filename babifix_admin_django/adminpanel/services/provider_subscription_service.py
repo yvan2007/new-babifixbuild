@@ -412,74 +412,94 @@ class ProviderSubscriptionService:
         return f"{int(round(n)):,}".replace(",", " ")
 
     @classmethod
-    def profitability(cls, provider: Provider) -> dict:
+    def profitability(cls, provider: Provider, simulated_gmv: Optional[float] = None) -> dict:
         """
-        Calcule, à partir de l'activité réelle des 30 derniers jours, l'intérêt
-        économique de chaque palier payant pour ce prestataire.
+        Calcule, a partir de l'activite reelle des 30 derniers jours (ou d'un CA
+        simule via ?ca=), l'interet economique de chaque palier payant.
 
-        Logique :
-            economie  = GMV_30j × (réduction de commission en points / 100)
-            gain_net  = economie − prix de l'abonnement
-            seuil_gmv = prix / (réduction / 100)
+        Logique (avec respect strict du plancher de commission, ex. 5 %) :
+            taux_effectif = max(plancher, base - reduction_palier)
+            reduction_reelle = max(0, base - taux_effectif)
+            economie  = GMV * (reduction_reelle / 100)
+            gain_net  = economie - prix_abonnement
         """
         missions = cls.monthly_completed_missions(provider)
-        gmv = cls.gmv_last_30d(provider)
-        basket = (gmv / missions) if missions else cls.DEFAULT_BASKET
-        base = cls.base_commission_rate(provider)
-        current = cls.calculate_effective_commission(provider)
+        actual_gmv = cls.gmv_last_30d(provider)
+        gmv = float(simulated_gmv) if simulated_gmv is not None else actual_gmv
+        basket = (actual_gmv / missions) if missions else cls.DEFAULT_BASKET
+        base = float(cls.base_commission_rate(provider))
+        current = float(cls.calculate_effective_commission(provider))
         sub = cls.get_subscription(provider)
         current_tier = sub.tier if sub else "standard"
 
+        from .platform_config_service import get_runtime_configs
+        _, _rt_cfg = get_runtime_configs()
+        floor_pct = float(getattr(_rt_cfg, "commission_floor_pct", 5) or 5)
+
         options = []
+        comparison = {}
         best = None
         _, prem_tiers = _get_live_tiers()
         for tier_id, cfg in prem_tiers.items():
-            red = cfg["commission_reduction"]
-            price = cfg["price"]
-            economie = gmv * red / 100.0
+            raw_red = float(cfg["commission_reduction"] or 0)
+            effective_rate = max(floor_pct, base - raw_red)
+            actual_red = max(0.0, base - effective_rate)
+            price = float(cfg["price"] or 0)
+            economie = gmv * actual_red / 100.0
             gain_net = economie - price
-            seuil_gmv = (price / (red / 100.0)) if red else None
-            seuil_missions = int(-(-seuil_gmv // basket)) if (seuil_gmv and basket) else None  # arrondi sup.
+            seuil_gmv = (price / (actual_red / 100.0)) if actual_red > 0 else None
+            seuil_missions = int(-(-seuil_gmv // basket)) if (seuil_gmv and basket) else None
             opt = {
                 "tier": tier_id,
                 "name": cfg["name"],
-                "price": price,
-                "reduction": red,
+                "price": round(price),
+                "reduction": round(actual_red, 2),
+                "effective_commission_pct": round(effective_rate, 2),
                 "economie": round(economie),
                 "gain_net": round(gain_net),
+                "net_gain_vs_standard": round(gain_net),
                 "seuil_gmv": round(seuil_gmv) if seuil_gmv else None,
                 "seuil_missions": seuil_missions,
                 "rentable": gain_net > 0,
             }
             options.append(opt)
+            comparison[tier_id] = {
+                "price": round(price),
+                "effective_commission_pct": round(effective_rate, 2),
+                "commission_saved": round(economie),
+                "net_gain_vs_standard": round(gain_net),
+                "rentable": gain_net > 0,
+            }
             if opt["rentable"] and (best is None or gain_net > best["gain_net"]):
                 best = opt
 
         recommended = best["tier"] if best else "standard"
         if best:
             message = (
-                f"Ce mois-ci : {missions} mission(s) ({cls._fmt(gmv)} F). "
-                f"Avec {best['name']}, tu aurais gardé +{cls._fmt(best['gain_net'])} F."
+                f"Pour un volume de {cls._fmt(gmv)} FCFA : "
+                f"avec {best['name']}, vous gardez +{cls._fmt(best['gain_net'])} FCFA net."
             )
         else:
             silver = next((o for o in options if o["tier"] == "silver"), None)
             seuil_m = silver["seuil_missions"] if silver else None
             if seuil_m:
                 message = (
-                    f"À ton volume actuel ({missions} mission(s)), le palier gratuit reste "
-                    f"le plus avantageux. Silver devient rentable dès {seuil_m} missions/mois."
+                    f"A ce volume ({cls._fmt(gmv)} FCFA), le palier gratuit reste "
+                    f"le plus avantageux. Silver devient rentable des {seuil_m} missions/mois."
                 )
             else:
-                message = "À ton volume actuel, le palier gratuit reste le plus avantageux."
+                message = "A ce volume, le palier gratuit reste le plus avantageux."
 
         return {
             "missions_30j": missions,
-            "gmv_30j": round(gmv),
+            "gmv_30j": round(actual_gmv),
+            "simulated_gmv": round(gmv),
             "panier_moyen": round(basket),
             "base_commission": base,
             "current_commission": current,
             "current_tier": current_tier,
             "options": options,
+            "comparison": comparison,
             "recommended": recommended,
             "message": message,
         }

@@ -171,7 +171,8 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
         });
         return;
       }
-      if (status == 'COMPLETE') {
+      final statusLower = status.toLowerCase();
+      if (statusLower == 'complete' || statusLower == 'valide') {
         setState(() {
           _paying = false;
           _done = true;
@@ -242,54 +243,62 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
 
   @override
   Widget build(BuildContext context) {
-    final text = Colors.white;
-    final sub = Colors.white70;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bg = theme.scaffoldBackgroundColor;
+    final text = BabifixDesign.textPrimaryOf(context);
+    final sub = BabifixDesign.textMutedOf(context);
 
     if (_done) {
-      return _buildSuccessScreen(text, sub);
+      return _buildSuccessScreen(bg, text, sub);
     }
 
     if (_polling) {
-      return _buildPollingScreen(text, sub);
+      return _buildPollingScreen(bg, text, sub, isDark);
     }
 
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0A1628),
+        backgroundColor: isDark ? const Color(0xFF0A1628) : BabifixDesign.surfaceOf(context),
+        foregroundColor: text,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          icon: Icon(Icons.arrow_back, color: text),
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
           (_quote != null && _quote!.isMobile && _quote!.acompteValide)
               ? 'Paiement du solde'
               : 'Paiement de l\'acompte',
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(color: text, fontWeight: FontWeight.w800),
         ),
       ),
       body: _loading
-          ? const Center(child: BabifixRingLoader.dark(size: 80))
+          ? Center(
+              child: isDark
+                  ? const BabifixRingLoader.dark(size: 80)
+                  : const BabifixRingLoader.cyan(size: 80),
+            )
           : _error != null && _quote == null
-              ? _errorView()
+              ? _errorView(sub)
               : _content(_quote!),
     );
   }
 
-  Widget _errorView() => Padding(
+  Widget _errorView(Color sub) => Padding(
     padding: const EdgeInsets.all(24),
     child: Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.error_outline, color: BabifixDesign.error, size: 48),
+          const Icon(Icons.error_outline, color: BabifixDesign.error, size: 48),
           const SizedBox(height: 10),
           Text(_error ?? '', textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70)),
+              style: TextStyle(color: sub)),
           const SizedBox(height: 12),
           BabifixButton(
-            label: 'Réessayer',
+            label: 'Reessayer',
             backgroundColor: BabifixDesign.ciBlue,
             width: 170,
             height: 46,
@@ -301,10 +310,16 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
   );
 
   Widget _content(EscrowQuote q) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final surface = BabifixDesign.surfaceOf(context);
+    final softBg = BabifixDesign.elevatedSurfaceOf(context);
+    final border = BabifixDesign.borderOf(context);
+    final text = BabifixDesign.textPrimaryOf(context);
+    final sub = BabifixDesign.textMutedOf(context);
     final color = q.isCash ? Colors.orange.shade700 : BabifixDesign.ciBlue;
     // Phase de paiement :
-    //  - cash : payé dès que l'acompte (commission) est versé.
-    //  - mobile : acompte 30 % puis solde 70 % ; "fini" quand plus rien n'est dû.
+    //  - cash : paye des que l'acompte (commission) est verse.
+    //  - mobile : acompte 30 % puis solde 70 % ; "fini" quand plus rien n'est du.
     final alreadyPaid = q.isCash
         ? q.acompteValide
         : (q.acompteValide && q.amountDueOnline <= 0);
@@ -321,7 +336,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF102241),
+                    color: isDark ? const Color(0xFF102241) : surface,
                     borderRadius: BorderRadius.circular(18),
                     border: Border.all(color: color.withValues(alpha: 0.42)),
                   ),
@@ -352,20 +367,20 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                               children: [
                                 Text(
                                   q.isCash
-                                      ? 'Paiement cash encadré'
-                                      : 'Coffret Séquestre BABIFIX',
-                                  style: const TextStyle(
+                                      ? 'Paiement cash encadre'
+                                      : 'Coffret Sequestre BABIFIX',
+                                  style: TextStyle(
                                     fontSize: 15.5,
                                     fontWeight: FontWeight.w800,
-                                    color: Colors.white,
+                                    color: text,
                                   ),
                                 ),
                                 Text(
                                   q.isCash
-                                      ? 'Commission sécurisée en ligne'
+                                      ? 'Commission securisee en ligne'
                                       : (isSoldePhase
-                                          ? 'Phase 2 · Solde final protégé'
-                                          : 'Phase 1 · Acompte 30 % cantonné'),
+                                          ? 'Phase 2 · Solde final protege'
+                                          : 'Phase 1 · Acompte 30 % cantonne'),
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
@@ -380,19 +395,19 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                       const SizedBox(height: 11),
                       Text(
                         q.isCash
-                            ? "Vous versez maintenant uniquement la commission "
-                                "de la plateforme (${q.commissionMontant.toInt()} F CFA). "
-                                "Le reste (${q.cashRemainderDueToProvider.toInt()} F CFA) "
-                                "sera payé en cash directement au prestataire à la fin du chantier."
+                            ? "Vous versez maintenant en ligne ${fmtMoney(q.amountDueOnline > 0 ? q.amountDueOnline : q.commissionMontant)}"
+                                "${q.cashMinimumSurplus > 0 ? ' (dont minimum Mobile Money 500 FCFA, deduit du cash)' : ' (commission plateforme)'}. "
+                                "Le reste (${fmtMoney(q.cashRemainderDueToProvider)}) "
+                                "sera paye en especes directement au prestataire a la fin du chantier."
                             : isSoldePhase
                                 ? "Vous payez maintenant le solde restant. L'argent "
-                                    "reste sécurisé chez BABIFIX ; le prestataire est "
-                                    "payé après votre confirmation des travaux."
+                                    "reste securise chez BABIFIX ; le prestataire est "
+                                    "paye apres votre confirmation des travaux."
                                 : "Vous payez l'acompte (30 %) maintenant. Le solde "
-                                    "(70 %) sera payé en ligne à la fin, avant votre "
-                                    "confirmation. L'argent reste sécurisé chez BABIFIX.",
-                        style: const TextStyle(
-                            fontSize: 12.8, height: 1.45, color: Colors.white70),
+                                    "(70 %) sera paye en ligne a la fin, avant votre "
+                                    "confirmation. L'argent reste securise chez BABIFIX.",
+                        style: TextStyle(
+                            fontSize: 12.8, height: 1.45, color: sub),
                       ),
                     ],
                   ),
@@ -404,13 +419,73 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                   commissionMontant: q.commissionMontant,
                   totalTtc: q.totalDevis,
                   netPrestataire: q.netPrestataire,
-                  totalLabel: 'Total du devis (référence)',
+                  totalLabel: 'Total du devis (reference)',
                 ),
+                if (q.cautionDeduiteMontant > 0 || q.remiseFidelite > 0) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: BabifixDesign.ciGreen.withValues(alpha: isDark ? 0.12 : 0.07),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: BabifixDesign.ciGreen.withValues(alpha: 0.30),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (q.cautionDeduiteMontant > 0)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Caution de visite deja payee (deduite)',
+                                  style: TextStyle(fontSize: 12.5, color: sub),
+                                ),
+                              ),
+                              Text(
+                                '-${fmtMoney(q.cautionDeduiteMontant)}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: BabifixDesign.ciGreen,
+                                  fontFeatures: BabifixDesign.tabularFigures,
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (q.remiseFidelite > 0) ...[
+                          if (q.cautionDeduiteMontant > 0) const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Reduction fidelite / parrainage appliquee',
+                                  style: TextStyle(fontSize: 12.5, color: sub),
+                                ),
+                              ),
+                              Text(
+                                '-${fmtMoney(q.remiseFidelite)}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: BabifixDesign.ciGreen,
+                                  fontFeatures: BabifixDesign.tabularFigures,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0A241E),
+                    color: isDark ? const Color(0xFF0A241E) : const Color(0xFFECFDF5),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                         color: BabifixDesign.ciGreen.withValues(alpha: 0.45)),
@@ -434,23 +509,27 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                           children: [
                             Text(
                               q.isCash
-                                  ? 'À payer maintenant (commission)'
+                                  ? 'A payer maintenant en ligne'
                                   : (isSoldePhase
-                                      ? 'À sécuriser maintenant (solde, 70 %)'
-                                      : 'À sécuriser maintenant (acompte, 30 %)'),
-                              style: const TextStyle(
+                                      ? 'A securiser maintenant (solde, 70 %)'
+                                      : 'A securiser maintenant (acompte, 30 %)'),
+                              style: TextStyle(
                                   fontSize: 12,
-                                  color: Colors.white70,
+                                  color: sub,
                                   fontWeight: FontWeight.w600),
                             ),
                             const SizedBox(height: 3),
-                            Text(
-                              fmtMoney(q.amountDueOnline),
-                              style: TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w900,
-                                  color: BabifixDesign.ciGreen,
-                                  fontFeatures: BabifixDesign.tabularFigures),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                fmtMoney(q.amountDueOnline),
+                                style: TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w900,
+                                    color: BabifixDesign.ciGreen,
+                                    fontFeatures: BabifixDesign.tabularFigures),
+                              ),
                             ),
                           ],
                         ),
@@ -463,20 +542,23 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.06),
+                      color: isDark ? Colors.white.withValues(alpha: 0.06) : softBg,
                       borderRadius: BorderRadius.circular(10),
+                      border: isDark ? null : Border.all(color: border),
                     ),
                     child: Row(
                       children: [
                         Icon(Icons.payments_outlined,
-                            size: 18, color: Colors.white60),
+                            size: 18, color: sub),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Reste à payer en cash au prestataire : '
+                            'Reste a payer en especes au prestataire : '
                             '${fmtMoney(q.cashRemainderDueToProvider)}',
-                            style: const TextStyle(
-                                fontSize: 13, color: Colors.white70),
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: text,
+                                fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -501,8 +583,8 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                         Expanded(
                           child: Text(
                             q.isMobile
-                                ? 'Paiement complet effectué (acompte + solde).'
-                                : 'Acompte déjà versé.',
+                                ? 'Paiement complet effectue (acompte + solde).'
+                                : 'Acompte deja verse.',
                             style: TextStyle(
                                 color: BabifixDesign.ciGreen,
                                 fontWeight: FontWeight.w600),
@@ -529,7 +611,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Acompte (30 %) déjà versé. Il reste le solde à régler.',
+                              'Acompte (30 %) deja verse. Il reste le solde a regler.',
                               style: TextStyle(
                                   color: BabifixDesign.ciGreen,
                                   fontWeight: FontWeight.w600,
@@ -543,15 +625,13 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                 if (canPayNow) ...[
                   const SizedBox(height: 14),
                   Text(
-                    'Choisissez votre opérateur Mobile Money',
+                    'Choisissez votre operateur Mobile Money',
                     style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15,
-                        color: Colors.white),
+                        color: text),
                   ),
                   const SizedBox(height: 10),
-                  // Choix de l'opérateur au moment du paiement (le montant exact
-                  // est désormais connu grâce au devis).
                   SizedBox(
                     height: 68,
                     child: ListView(
@@ -568,12 +648,14 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                             decoration: BoxDecoration(
                               color: selected
                                   ? op.color.withValues(alpha: 0.12)
-                                  : const Color(0xFF0D1B2E),
+                                  : (isDark ? const Color(0xFF0D1B2E) : surface),
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: selected
                                     ? op.color
-                                    : Colors.white.withValues(alpha: 0.10),
+                                    : (isDark
+                                        ? Colors.white.withValues(alpha: 0.10)
+                                        : border),
                                 width: selected ? 2 : 1,
                               ),
                             ),
@@ -587,7 +669,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                                   style: TextStyle(
                                     fontWeight: FontWeight.w700,
                                     fontSize: 13,
-                                    color: selected ? op.color : Colors.white,
+                                    color: selected ? op.color : text,
                                   ),
                                 ),
                                 if (selected) ...[
@@ -604,17 +686,16 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    'Numéro ${_currentOp.label}',
+                    'Numero ${_currentOp.label}',
                     style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15,
-                        color: Colors.white),
+                        color: text),
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
                     controller: _phoneCtl,
                     keyboardType: TextInputType.number,
-                    // Numéros ivoiriens : 10 chiffres, peu importe l'opérateur.
                     inputFormatters: [
                       FilteringTextInputFormatter.digitsOnly,
                       LengthLimitingTextInputFormatter(10),
@@ -622,19 +703,20 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                     style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 17,
-                        color: Colors.white),
+                        color: text),
                     decoration: InputDecoration(
                       counterText: '',
                       hintText: 'Ex. : 0700000000 (10 chiffres)',
-                      hintStyle: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.4),
-                          fontSize: 14),
+                      hintStyle: TextStyle(color: sub, fontSize: 14),
                       filled: true,
-                      fillColor: const Color(0xFF0D1B2E),
+                      fillColor: isDark ? const Color(0xFF0D1B2E) : surface,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(16),
-                        borderSide: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.12)),
+                        borderSide: BorderSide(color: border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: border),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(16),
@@ -646,16 +728,12 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      Icon(Icons.info_outline_rounded,
-                          size: 13,
-                          color: Colors.white.withValues(alpha: 0.5)),
+                      Icon(Icons.info_outline_rounded, size: 13, color: sub),
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
                           'Vous recevrez une notification USSD pour confirmer le paiement.',
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.white.withValues(alpha: 0.55)),
+                          style: TextStyle(fontSize: 11, color: sub),
                         ),
                       ),
                     ],
@@ -663,10 +741,8 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                 ],
                 const SizedBox(height: 10),
                 Text(
-                  'Opérateurs supportés : Orange Money · MTN MoMo · Wave · Moov',
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.45)),
+                  'Operateurs supportes : Orange Money · MTN MoMo · Wave · Moov',
+                  style: TextStyle(fontSize: 11, color: sub),
                   textAlign: TextAlign.center,
                 ),
                 if (_error != null && canPayNow) ...[
@@ -686,13 +762,13 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
             child: BabifixButton(
               label: alreadyPaid
-                  ? 'Déjà payé'
+                  ? 'Deja paye'
                   : 'Payer ${fmtMoney(q.amountDueOnline)}',
               loadingLabel: 'Paiement en cours...',
               isLoading: _paying,
               icon: Icons.mobile_friendly_rounded,
               backgroundColor: BabifixDesign.ciGreen,
-              foregroundColor: BabifixDesign.navy,
+              foregroundColor: Colors.white,
               width: double.infinity,
               height: 56,
               onPressed: (!canPayNow || _paying) ? null : _pay,
@@ -703,21 +779,22 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
     );
   }
 
-  Widget _buildPollingScreen(Color text, Color sub) {
+  Widget _buildPollingScreen(Color bg, Color text, Color sub, bool isDark) {
     final op = _currentOp;
-    const cardBg = Color(0xFF112138);
+    final cardBg = isDark ? const Color(0xFF112138) : BabifixDesign.surfaceOf(context);
+    final border = BabifixDesign.borderOf(context);
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.close_rounded, color: Colors.white),
+          icon: Icon(Icons.close_rounded, color: text),
           onPressed: _cancelPolling,
         ),
-        title: const Text(
+        title: Text(
           'Paiement',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(color: text, fontWeight: FontWeight.w800),
         ),
         centerTitle: true,
       ),
@@ -728,7 +805,6 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               const SizedBox(height: 16),
-              // ── Héros : anneaux pulsants + anneau de progression + icône ──
               SizedBox(
                 width: 168,
                 height: 168,
@@ -752,13 +828,13 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                       child: CircularProgressIndicator(
                         value: (_pollCount / 24).clamp(0.02, 1.0),
                         strokeWidth: 5,
-                        backgroundColor: Colors.white.withValues(alpha: 0.08),
+                        backgroundColor: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : border,
                         valueColor: AlwaysStoppedAnimation<Color>(op.color),
                         strokeCap: StrokeCap.round,
                       ),
                     ),
-                    // Pastille blanche + vrai logo de l'opérateur (Orange Money,
-                    // MTN MoMo, Wave, Moov) — plus parlant que l'icône générique.
                     Container(
                       width: 96,
                       height: 96,
@@ -768,7 +844,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                         color: Colors.white,
                         boxShadow: [
                           BoxShadow(
-                            color: op.color.withValues(alpha: 0.45),
+                            color: op.color.withValues(alpha: 0.35),
                             blurRadius: 22,
                             offset: const Offset(0, 8),
                           ),
@@ -783,7 +859,6 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                 ),
               ),
               const SizedBox(height: 24),
-              // ── Puce opérateur ──
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
@@ -818,30 +893,26 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
               ),
               const SizedBox(height: 10),
               Text(
-                'Validez la demande reçue sur votre téléphone, puis patientez. '
+                'Validez la demande recue sur votre telephone, puis patientez. '
                 'Nous confirmons automatiquement le paiement.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: sub, height: 1.5, fontSize: 14),
               ),
               const SizedBox(height: 26),
-              // ── Carte étapes ──
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: cardBg,
                   borderRadius: BorderRadius.circular(16),
-                  border:
-                      Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                  border: Border.all(color: border),
                 ),
                 child: Column(
                   children: [
                     _pollStep(op.color, Icons.notifications_active_rounded,
-                        'Validez la demande sur votre téléphone', true),
-                    Divider(
-                        height: 18,
-                        color: Colors.white.withValues(alpha: 0.06)),
+                        'Validez la demande sur votre telephone', true, text, sub),
+                    Divider(height: 18, color: border),
                     _pollStep(op.color, Icons.verified_rounded,
-                        'Confirmation automatique par BABIFIX', false),
+                        'Confirmation automatique par BABIFIX', false, text, sub),
                   ],
                 ),
               ),
@@ -849,10 +920,9 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.lock_rounded,
-                      size: 13, color: sub),
+                  Icon(Icons.lock_rounded, size: 13, color: sub),
                   const SizedBox(width: 6),
-                  Text('Paiement sécurisé · vérification en cours…',
+                  Text('Paiement securise · verification en cours...',
                       style: TextStyle(fontSize: 11.5, color: sub)),
                 ],
               ),
@@ -862,7 +932,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                 icon: const Icon(Icons.close_rounded, size: 18),
                 label: const Text('Annuler le paiement'),
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFFF87171),
+                  foregroundColor: const Color(0xFFDC2626),
                 ),
               ),
             ],
@@ -872,25 +942,24 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
     );
   }
 
-  Widget _pollStep(Color color, IconData icon, String label, bool active) {
+  Widget _pollStep(Color color, IconData icon, String label, bool active, Color text, Color sub) {
     return Row(
       children: [
         Container(
           width: 34,
           height: 34,
           decoration: BoxDecoration(
-            color: color.withValues(alpha: active ? 0.18 : 0.07),
+            color: color.withValues(alpha: active ? 0.18 : 0.08),
             shape: BoxShape.circle,
           ),
-          child: Icon(icon,
-              size: 18, color: active ? color : Colors.white38),
+          child: Icon(icon, size: 18, color: active ? color : sub),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Text(
             label,
             style: TextStyle(
-              color: Colors.white.withValues(alpha: active ? 0.95 : 0.55),
+              color: active ? text : sub,
               fontSize: 13.5,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
@@ -902,9 +971,9 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
     );
   }
 
-  Widget _buildSuccessScreen(Color text, Color sub) {
+  Widget _buildSuccessScreen(Color bg, Color text, Color sub) {
     return Scaffold(
-      backgroundColor: BabifixDesign.navy,
+      backgroundColor: bg,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(32),

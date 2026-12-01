@@ -278,10 +278,14 @@ class EscrowQuote {
   final double amountDueOnline;
   final double cashRemainderDueToProvider;
   final bool acompteValide;
+  final bool soldeValide;
   final DateTime? fundsReleasedAt;
-  // Montant réellement versé en escrow à ce stade + total → vrai montant détenu.
+  // Montant reellement verse en escrow a ce stade + total -> vrai montant detenu.
   final double montantVerse;
   final double montantTotal;
+  final double remiseArtisan;
+  final double cautionDeduiteMontant;
+  final double remiseFidelite;
 
   const EscrowQuote({
     required this.reference,
@@ -296,9 +300,13 @@ class EscrowQuote {
     required this.amountDueOnline,
     required this.cashRemainderDueToProvider,
     required this.acompteValide,
+    this.soldeValide = false,
     this.fundsReleasedAt,
     this.montantVerse = 0,
     this.montantTotal = 0,
+    this.remiseArtisan = 0,
+    this.cautionDeduiteMontant = 0,
+    this.remiseFidelite = 0,
   });
 
   factory EscrowQuote.fromJson(Map<String, dynamic> j) => EscrowQuote(
@@ -316,9 +324,13 @@ class EscrowQuote {
         cashRemainderDueToProvider:
             _asDouble(j['cash_remainder_due_to_provider']),
         acompteValide: j['acompte_valide'] == true,
+        soldeValide: j['solde_valide'] == true,
         fundsReleasedAt: _asDate(j['funds_released_at']),
         montantVerse: _asDouble(j['montant_verse']),
         montantTotal: _asDouble(j['montant_total']),
+        remiseArtisan: _asDouble(j['remise_artisan']),
+        cautionDeduiteMontant: _asDouble(j['caution_deduite_montant']),
+        remiseFidelite: _asDouble(j['remise_fidelite']),
       );
 
   bool get isCash => strategy == EscrowStrategy.cashCommissionOnly;

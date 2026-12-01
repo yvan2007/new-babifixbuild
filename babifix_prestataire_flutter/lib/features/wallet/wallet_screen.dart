@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
 import '../../shared/services/confetti_toast_service.dart';
@@ -23,7 +24,7 @@ import 'babifix_wallet_card.dart';
 import 'wallet_escrow_panel.dart';
 
 final _fcfa =
-    NumberFormat.currency(locale: 'fr_FR', symbol: 'FCFA ', decimalDigits: 0);
+    NumberFormat.currency(locale: 'fr_FR', symbol: 'FCFA', decimalDigits: 0);
 final _dateFmt = DateFormat('dd/MM/yyyy HH:mm');
 
 String _fmtDate(String? iso) {
@@ -824,7 +825,7 @@ class _WithdrawSheetState extends State<_WithdrawSheet> {
     final minW = BabifixRemoteConfig.instance.current.minWithdrawalFcfa;
     final amount = double.tryParse(_amountCtrl.text.trim());
     if (amount == null || amount < minW) {
-      setState(() => _err = 'Montant minimum : $minW FCFA');
+      setState(() => _err = 'Montant minimum : ${formatFcfa(minW)}');
       return;
     }
     if (amount > widget.currentBalance) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../../babifix_api_config.dart';
+import '../../babifix_money.dart';
 import '../../user_store.dart';
 import '../payment/payment_screen.dart';
 import '../../babifix_design_system.dart';
@@ -317,15 +318,7 @@ class _ReservationAcceptedScreenState extends State<ReservationAcceptedScreen>
     );
   }
 
-  String _formatFcfa(int amount) {
-    if (amount <= 0) return '0 fcfa';
-    final str = amount.toString();
-    final formatted = str.replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (m) => '${m[1]} ',
-    );
-    return '$formatted fcfa';
-  }
+  String _formatFcfa(int amount) => formatFcfa(amount);
 
   void _proceedToPayment() {
     if (_reservation == null) return;

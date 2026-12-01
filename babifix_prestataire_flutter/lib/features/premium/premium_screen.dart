@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/error_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
 import '../../shared/services/babifix_user_store.dart';
@@ -1147,10 +1148,29 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
   Widget _buildProfitabilityCalculator() {
     final comp = _calcData?['comparison'] as Map<String, dynamic>?;
-    final silverMap = comp?['silver'] as Map<String, dynamic>?;
-    final goldMap = comp?['gold'] as Map<String, dynamic>?;
-    final silverGain = (silverMap?['net_gain_vs_standard'] as num?)?.toInt() ?? 0;
-    final goldGain = (goldMap?['net_gain_vs_standard'] as num?)?.toInt() ?? 0;
+    final opts = _calcData?['options'] as List?;
+    Map<String, dynamic>? findOpt(String tier) {
+      if (comp?[tier] is Map) return Map<String, dynamic>.from(comp![tier] as Map);
+      if (opts != null) {
+        for (final o in opts) {
+          if (o is Map && '${o['tier'] ?? ''}'.toLowerCase() == tier) {
+            return Map<String, dynamic>.from(o);
+          }
+        }
+      }
+      return null;
+    }
+
+    final silverMap = findOpt('silver');
+    final goldMap = findOpt('gold');
+    final silverGain =
+        (silverMap?['net_gain_vs_standard'] ?? silverMap?['gain_net_fcfa'] as num?)
+                ?.round() ??
+            0;
+    final goldGain =
+        (goldMap?['net_gain_vs_standard'] ?? goldMap?['gain_net_fcfa'] as num?)
+                ?.round() ??
+            0;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1166,23 +1186,26 @@ class _PremiumScreenState extends State<PremiumScreen> {
             children: [
               const Icon(Icons.calculate_rounded, color: Color(0xFFB45309), size: 20),
               const SizedBox(width: 8),
-              Text(
-                'Simulateur de rentabilite mensuelle',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: BabifixDesign.textPrimaryOf(context),
+              Expanded(
+                child: Text(
+                  'Simulateur de rentabilite mensuelle',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: BabifixDesign.textPrimaryOf(context),
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            'Chiffre d\'affaires estime : ${(_simCaFcfa / 1000).round()} 000 FCFA / mois',
+            'Chiffre d\'affaires estime : ${formatFcfa(_simCaFcfa.round())} / mois',
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
               color: BabifixDesign.textMutedOf(context),
+              fontFeatures: BabifixDesign.tabularFigures,
             ),
           ),
           Slider(
@@ -1208,12 +1231,17 @@ class _PremiumScreenState extends State<PremiumScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text('Silver', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
-                        Text(
-                          '${silverGain >= 0 ? '+' : ''}$silverGain FCFA net',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 13.5,
-                            color: silverGain >= 0 ? const Color(0xFF047857) : const Color(0xFFC2410C),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${formatFcfaAlways(silverGain, signed: true)} net',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
+                              color: silverGain >= 0 ? const Color(0xFF047857) : const Color(0xFFC2410C),
+                              fontFeatures: BabifixDesign.tabularFigures,
+                            ),
                           ),
                         ),
                       ],
@@ -1232,12 +1260,17 @@ class _PremiumScreenState extends State<PremiumScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text('Gold', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
-                        Text(
-                          '${goldGain >= 0 ? '+' : ''}$goldGain FCFA net',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 13.5,
-                            color: goldGain >= 0 ? const Color(0xFF047857) : const Color(0xFFC2410C),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${formatFcfaAlways(goldGain, signed: true)} net',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
+                              color: goldGain >= 0 ? const Color(0xFF047857) : const Color(0xFFC2410C),
+                              fontFeatures: BabifixDesign.tabularFigures,
+                            ),
                           ),
                         ),
                       ],

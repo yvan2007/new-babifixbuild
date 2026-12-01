@@ -2,10 +2,10 @@ import 'dart:convert';
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/app_palette_mode.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/in_app_notifications.dart';
@@ -49,9 +49,14 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
   int selected = 0;
   bool _loadingMe = true;
   String _greetingName = 'Prestataire';
-  String _gainsMonth = '0';
-  String _prestations = '0';
-  String _noteAvg = '\u2014';
+  int _gainsMonthAmount = 0;
+  int _gainsTotalAmount = 0;
+  int _walletBalance = 0;
+  int _reservationsTotal = 0;
+  int _reservationsActives = 0;
+  int _prestationsTerminees = 0;
+  double? _noteAvgValue;
+  int _ratingCount = 0;
   String? _provStatut;
   String? _refusalReason;
   String providerVille = '';
@@ -100,7 +105,10 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
   }
 
   void _onReservationsTick() {
-    if (mounted) _loadActiveIntervention();
+    if (!mounted) return;
+    _loadActiveIntervention();
+    _loadMe();
+    _loadRevenueChart();
   }
 
   @override
@@ -129,10 +137,20 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        int rank(String s) {
+        int rankItem(Map<String, dynamic> it) {
+          final s = '${it['status'] ?? ''}';
+          final payType = '${it['payment_type'] ?? ''}'.toUpperCase();
+          final cfs = '${it['cash_flow_status'] ?? ''}'.toLowerCase();
+          final soldeValide = it['solde_valide'] == true;
           switch (s) {
             case 'INTERVENTION_EN_COURS':
               return 0;
+            case 'Terminee':
+            case 'DONE':
+              if (payType == 'ESPECES' && !soldeValide && cfs != 'validated') {
+                return cfs == 'pending_prestataire' ? 0 : 1;
+              }
+              return 99;
             case 'En attente client':
               return 1;
             case 'Confirmee':
@@ -145,7 +163,7 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
         Map<String, dynamic>? best;
         int bestRank = 99;
         for (final it in items) {
-          final r = rank('${it['status'] ?? ''}');
+          final r = rankItem(it);
           if (r < bestRank) {
             bestRank = r;
             best = it;
@@ -189,18 +207,31 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
             final avert = fi['avertissement'] as Map<String, dynamic>? ?? {};
             final nom = '${prov['nom'] ?? 'Prestataire'}';
             final rc = (st['reservations_total'] as num?)?.toInt() ?? 0;
-            final ch = (st['chiffre_paiements'] as num?)?.toInt() ?? 0;
+            final ra = (st['reservations_actives'] as num?)?.toInt() ?? 0;
+            final pt = (st['prestations_terminees'] as num?)?.toInt() ?? 0;
+            final ch = (st['chiffre_paiements'] as num?)?.round() ?? 0;
+            final gt = (st['gains_total_fcfa'] as num?)?.round() ?? ch;
+            final wb = (st['solde_wallet_fcfa'] as num?)?.round() ??
+                (prov['solde_wallet_fcfa'] as num?)?.round() ??
+                0;
             final avg = prov['average_rating'];
             final cnt = (prov['rating_count'] as num?)?.toInt() ?? 0;
             final rr = '${prov['refusal_reason'] ?? ''}'.trim();
             final dispo = prov['disponible'];
-            final photo = '${prov['photo_portrait_url'] ?? ''}'.trim();
+            final photo =
+                '${prov['photo_url'] ?? prov['photo_portrait_url'] ?? ''}'
+                    .trim();
             if (!mounted) return;
             setState(() {
               _greetingName = nom;
-              _gainsMonth = '$ch';
-              _prestations = '$rc';
-              _noteAvg = (cnt > 0 && avg != null) ? (avg as num).toStringAsFixed(1) : '\u2014';
+              _gainsMonthAmount = ch;
+              _gainsTotalAmount = gt;
+              _walletBalance = wb;
+              _reservationsTotal = rc;
+              _reservationsActives = ra;
+              _prestationsTerminees = pt;
+              _ratingCount = cnt;
+              _noteAvgValue = (cnt > 0 && avg is num) ? avg.toDouble() : null;
               _provStatut = '${prov['statut'] ?? ''}';
               _refusalReason = rr.isEmpty ? null : rr;
               _isAvailable = dispo == true || dispo == 1;
@@ -545,16 +576,18 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
       _togglingAvail = true;
     });
     try {
-      final tok = await readStoredApiToken();
-      if (tok == null || tok.isEmpty) return;
-      await http.patch(
-        Uri.parse('${babifixApiBaseUrl()}/api/prestataire/availability/'),
-        headers: {
-          'Authorization': 'Bearer $tok',
-          'Content-Type': 'application/json',
-        },
+      final tok = await ensureValidProApiToken();
+      if (tok == null || tok.isEmpty) {
+        if (mounted) setState(() => _isAvailable = !value);
+        return;
+      }
+      final resp = await babifixAuthPatch(
+        '${babifixApiBaseUrl()}/api/prestataire/availability/',
         body: jsonEncode({'disponible': value}),
       ).timeout(const Duration(seconds: 60));
+      if (resp.statusCode >= 400 && mounted) {
+        setState(() => _isAvailable = !value);
+      }
     } catch (_) {
       // revert on error
       if (mounted) setState(() => _isAvailable = !value);
@@ -592,9 +625,14 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
                         ? _VibrantBlueDashboardHeader(
                             topInset: 0,
                             greetingName: _greetingName,
-                            gainsMonth: _gainsMonth,
-                            prestations: _prestations,
-                            noteAvg: _noteAvg,
+                            gainsMonthAmount: _gainsMonthAmount,
+                            gainsTotalAmount: _gainsTotalAmount,
+                            walletBalance: _walletBalance,
+                            reservationsTotal: _reservationsTotal,
+                            reservationsActives: _reservationsActives,
+                            prestationsTerminees: _prestationsTerminees,
+                            noteAvg: _noteAvgValue,
+                            ratingCount: _ratingCount,
                             loading: _loadingMe,
                             inAppNotifs: widget.inAppNotifs,
                             onNavigate: widget.onNavigate,
@@ -657,37 +695,18 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
                                 ),
                                 const SizedBox(height: 16),
                                 _buildOnboardingChecklist(),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: _Stat(
-                                        value: _loadingMe ? '\u2026' : '$_gainsMonth FCFA',
-                                        label: 'Gains (total paiements)',
-                                        variant: _StatVariant.onGradient,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _Stat(
-                                        value: _loadingMe ? '\u2026' : _prestations,
-                                        label: 'R\u00e9servations li\u00e9es',
-                                        variant: _StatVariant.onGradient,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _Stat(
-                                        value: _loadingMe ? '\u2026' : _noteAvg,
-                                        label: 'Note moy.',
-                                        variant: _StatVariant.onGradient,
-                                        valueSuffix: const Icon(
-                                          Icons.star_rounded,
-                                          size: 18,
-                                          color: Color(0xFFFFC107),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                                _DashboardKpiGrid(
+                                  variant: _KpiSurfaceStyle.onDark,
+                                  loading: _loadingMe,
+                                  gainsMonthAmount: _gainsMonthAmount,
+                                  gainsTotalAmount: _gainsTotalAmount,
+                                  walletBalance: _walletBalance,
+                                  reservationsTotal: _reservationsTotal,
+                                  reservationsActives: _reservationsActives,
+                                  prestationsTerminees: _prestationsTerminees,
+                                  noteAvg: _noteAvgValue,
+                                  ratingCount: _ratingCount,
+                                  onNavigate: widget.onNavigate,
                                 ),
                               ],
                             ),
@@ -871,7 +890,7 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
                                           ? _revenueMonthLabels[groupIndex]
                                           : '';
                                       return BarTooltipItem(
-                                        '$label\n${rod.toY.round()} FCFA',
+                                        '$label\n${formatFcfa(rod.toY.round())}',
                                         const TextStyle(
                                           color: Colors.white,
                                           fontWeight: FontWeight.w700,
@@ -1025,14 +1044,19 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
   }
 }
 
-/// En-tête Tableau de bord adapté aux modes Blanc et Clair.
+/// En-tete Tableau de bord adapte aux modes Blanc et Clair.
 class _VibrantBlueDashboardHeader extends StatelessWidget {
   const _VibrantBlueDashboardHeader({
     required this.topInset,
     required this.greetingName,
-    required this.gainsMonth,
-    required this.prestations,
+    required this.gainsMonthAmount,
+    required this.gainsTotalAmount,
+    required this.walletBalance,
+    required this.reservationsTotal,
+    required this.reservationsActives,
+    required this.prestationsTerminees,
     required this.noteAvg,
+    required this.ratingCount,
     required this.loading,
     required this.inAppNotifs,
     required this.onNavigate,
@@ -1043,9 +1067,14 @@ class _VibrantBlueDashboardHeader extends StatelessWidget {
 
   final double topInset;
   final String greetingName;
-  final String gainsMonth;
-  final String prestations;
-  final String noteAvg;
+  final int gainsMonthAmount;
+  final int gainsTotalAmount;
+  final int walletBalance;
+  final int reservationsTotal;
+  final int reservationsActives;
+  final int prestationsTerminees;
+  final double? noteAvg;
+  final int ratingCount;
   final bool loading;
   final ValueNotifier<List<BabifixInAppNotif>> inAppNotifs;
   final ValueChanged<String> onNavigate;
@@ -1059,9 +1088,6 @@ class _VibrantBlueDashboardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final vG = loading ? '\u2026' : '$gainsMonth FCFA';
-    final vP = loading ? '\u2026' : prestations;
-    final vN = loading ? '\u2026' : noteAvg;
     final whiteMode = isPureWhite;
     return Container(
       width: double.infinity,
@@ -1139,37 +1165,20 @@ class _VibrantBlueDashboardHeader extends StatelessWidget {
             onboardingChecklist!,
           ],
           const SizedBox(height: 18),
-          Row(
-            children: [
-              Expanded(
-                child: _Stat(
-                  value: vG,
-                  label: 'Gains (total)',
-                  variant: whiteMode ? _StatVariant.onCard : _StatVariant.onGradient,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _Stat(
-                  value: vP,
-                  label: 'R\u00e9servations',
-                  variant: whiteMode ? _StatVariant.onCard : _StatVariant.onGradient,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _Stat(
-                  value: vN,
-                  label: 'Note moy.',
-                  variant: whiteMode ? _StatVariant.onCard : _StatVariant.onGradient,
-                  valueSuffix: const Icon(
-                    Icons.star_rounded,
-                    size: 18,
-                    color: Color(0xFFFFC107),
-                  ),
-                ),
-              ),
-            ],
+          _DashboardKpiGrid(
+            variant: whiteMode
+                ? _KpiSurfaceStyle.onWhite
+                : _KpiSurfaceStyle.onBlueHeader,
+            loading: loading,
+            gainsMonthAmount: gainsMonthAmount,
+            gainsTotalAmount: gainsTotalAmount,
+            walletBalance: walletBalance,
+            reservationsTotal: reservationsTotal,
+            reservationsActives: reservationsActives,
+            prestationsTerminees: prestationsTerminees,
+            noteAvg: noteAvg,
+            ratingCount: ratingCount,
+            onNavigate: onNavigate,
           ),
         ],
       ),
@@ -1242,97 +1251,329 @@ class _DashboardNotificationButton extends StatelessWidget {
   }
 }
 
-enum _StatVariant { onGradient, onCard }
+enum _KpiSurfaceStyle { onWhite, onBlueHeader, onDark }
 
-class _Stat extends StatelessWidget {
-  const _Stat({
-    required this.value,
-    required this.label,
-    this.variant = _StatVariant.onGradient,
-    this.valueSuffix,
+/// Cartes KPI claires, cliquables et sans coupure de chiffres (ex. 22 400 FCFA).
+/// Carte Gains pleine largeur en haut + Reservations et Note moyenne en dessous.
+class _DashboardKpiGrid extends StatelessWidget {
+  const _DashboardKpiGrid({
+    required this.variant,
+    required this.loading,
+    required this.gainsMonthAmount,
+    required this.gainsTotalAmount,
+    required this.walletBalance,
+    required this.reservationsTotal,
+    required this.reservationsActives,
+    required this.prestationsTerminees,
+    required this.noteAvg,
+    required this.ratingCount,
+    required this.onNavigate,
   });
 
-  final String value;
-  final String label;
-  final _StatVariant variant;
-  final Widget? valueSuffix;
+  final _KpiSurfaceStyle variant;
+  final bool loading;
+  final int gainsMonthAmount;
+  final int gainsTotalAmount;
+  final int walletBalance;
+  final int reservationsTotal;
+  final int reservationsActives;
+  final int prestationsTerminees;
+  final double? noteAvg;
+  final int ratingCount;
+  final ValueChanged<String> onNavigate;
 
   @override
   Widget build(BuildContext context) {
-    if (variant == _StatVariant.onCard) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: BabifixDesign.borderLight,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                color: const Color(0xFF0B1B34).withValues(alpha: 0.55),
-                fontWeight: FontWeight.w600,
+    final bool isWhite = variant == _KpiSurfaceStyle.onWhite;
+    final bool isDark = variant == _KpiSurfaceStyle.onDark;
+
+    final Color cardBg = isWhite
+        ? const Color(0xFFF8FAFC)
+        : (isDark
+            ? const Color(0xFF10223E)
+            : Colors.white.withValues(alpha: 0.16));
+    final Color cardBorder = isWhite
+        ? BabifixDesign.borderLight
+        : (isDark
+            ? BabifixDesign.borderDark
+            : Colors.white.withValues(alpha: 0.24));
+    final Color labelCol = isWhite
+        ? const Color(0xFF475569)
+        : (isDark ? const Color(0xFF94A3B8) : const Color(0xFFE0F2FE));
+    final Color valueCol = isWhite ? const Color(0xFF0B1B34) : Colors.white;
+    final Color subCol = isWhite
+        ? const Color(0xFF64748B)
+        : (isDark ? const Color(0xFFB4C2D9) : Colors.white.withValues(alpha: 0.85));
+    final Color gainsAccent = isWhite
+        ? const Color(0xFF047857)
+        : (isDark ? const Color(0xFF34D399) : Colors.white);
+    final Color resAccent = isWhite
+        ? BabifixDesign.cyanDeep
+        : (isDark ? BabifixDesign.cyan : Colors.white);
+    const Color starAccent = Color(0xFFF59E0B);
+
+    final String gainsStr = loading ? '...' : formatFcfa(gainsMonthAmount);
+    final String walletLine = loading
+        ? 'Chargement du portefeuille...'
+        : (gainsTotalAmount > gainsMonthAmount
+            ? 'Wallet : ${formatFcfa(walletBalance)} · Cumul : ${formatFcfa(gainsTotalAmount)}'
+            : 'Wallet disponible : ${formatFcfa(walletBalance)}');
+
+    final String resValue = loading ? '...' : '$reservationsTotal';
+    final String resSub = loading
+        ? 'Missions'
+        : (reservationsActives > 0
+            ? '$reservationsActives en cours'
+            : '$prestationsTerminees terminee${prestationsTerminees > 1 ? 's' : ''}');
+
+    final bool hasRating = !loading && ratingCount > 0 && noteAvg != null;
+    final String noteValue = loading
+        ? '...'
+        : (hasRating ? '${noteAvg!.toStringAsFixed(1)} / 5' : 'Nouveau');
+    final String noteSub = loading
+        ? 'Avis clients'
+        : (ratingCount > 0
+            ? '$ratingCount avis client${ratingCount > 1 ? 's' : ''}'
+            : 'Aucun avis recu');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => onNavigate('earnings'),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: cardBorder),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: gainsAccent.withValues(alpha: isWhite ? 0.12 : 0.18),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.payments_rounded,
+                      color: gainsAccent,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'GAINS NETS (30 JOURS)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                            color: labelCol,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        SizedBox(
+                          height: 28,
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                gainsStr,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w900,
+                                  color: valueCol,
+                                  letterSpacing: -0.3,
+                                  fontFeatures: BabifixDesign.tabularFigures,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          walletLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: subCol,
+                            fontFeatures: BabifixDesign.tabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: labelCol,
+                    size: 20,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 4),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 4,
-              children: [
-                Text(
-                  value,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0B1B34),
-                    fontFeatures: BabifixDesign.tabularFigures,
-                  ),
-                ),
-                if (valueSuffix != null) valueSuffix!,
-              ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _MiniKpiCard(
+                icon: Icons.calendar_month_rounded,
+                iconColor: resAccent,
+                label: 'Reservations',
+                value: resValue,
+                subtitle: resSub,
+                cardBg: cardBg,
+                cardBorder: cardBorder,
+                labelCol: labelCol,
+                valueCol: valueCol,
+                subCol: subCol,
+                isWhite: isWhite,
+                onTap: () => onNavigate('requests'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _MiniKpiCard(
+                icon: Icons.star_rounded,
+                iconColor: starAccent,
+                label: 'Note moyenne',
+                value: noteValue,
+                subtitle: noteSub,
+                cardBg: cardBg,
+                cardBorder: cardBorder,
+                labelCol: labelCol,
+                valueCol: valueCol,
+                subCol: subCol,
+                isWhite: isWhite,
+                onTap: () => onNavigate('profile'),
+              ),
             ),
           ],
         ),
-      );
-    }
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(fontSize: 11, color: Color(0xFFE0F2FE)),
+      ],
+    );
+  }
+}
+
+class _MiniKpiCard extends StatelessWidget {
+  const _MiniKpiCard({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.value,
+    required this.subtitle,
+    required this.cardBg,
+    required this.cardBorder,
+    required this.labelCol,
+    required this.valueCol,
+    required this.subCol,
+    required this.isWhite,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String value;
+  final String subtitle;
+  final Color cardBg;
+  final Color cardBorder;
+  final Color labelCol;
+  final Color valueCol;
+  final Color subCol;
+  final bool isWhite;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cardBorder),
           ),
-          const SizedBox(height: 4),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 4,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFFF8FAFC),
-                  fontFeatures: BabifixDesign.tabularFigures,
+              Row(
+                children: [
+                  Icon(icon, size: 15, color: iconColor),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: labelCol,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 24,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w900,
+                        color: valueCol,
+                        fontFeatures: BabifixDesign.tabularFigures,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              if (valueSuffix != null) valueSuffix!,
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: subCol,
+                ),
+              ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

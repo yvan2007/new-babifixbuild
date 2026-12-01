@@ -50,8 +50,8 @@ def verify_token(token):
             from .jwt_auth import verify_access_token
             p = verify_access_token(token)
             if p:
-                if "uid" not in p and "user_id" in p:
-                    p["uid"] = p["user_id"]
+                if "uid" not in p:
+                    p["uid"] = p.get("user_id") or p.get("sub")
                 return p
         except Exception as e:
             logger.debug("JWT verify failed: %s", e)
@@ -76,8 +76,8 @@ def verify_token(token):
         from .jwt_auth import verify_access_token
         p = verify_access_token(token)
         if p:
-            if "uid" not in p and "user_id" in p:
-                p["uid"] = p["user_id"]
+            if "uid" not in p:
+                p["uid"] = p.get("user_id") or p.get("sub")
             return p
     except Exception:
         pass
@@ -108,8 +108,8 @@ def verify_refresh_token(token):
             from .jwt_auth import verify_refresh_token as _jwt_verify_refresh
             p = _jwt_verify_refresh(token)
             if p:
-                if "uid" not in p and "user_id" in p:
-                    p["uid"] = p["user_id"]
+                if "uid" not in p:
+                    p["uid"] = p.get("user_id") or p.get("sub")
                 return p
         except Exception:
             pass
@@ -129,25 +129,50 @@ def verify_refresh_token(token):
 
 
 def _is_user_active_and_role_ok(uid, token_role: str | None) -> bool:
-    """Vérifie en base que le compte existe, est actif et non désactivé."""
+    """Verifie en base que le compte existe, est actif et non desactive (cache 30s en prod)."""
     try:
+        import sys
+        from django.conf import settings as _settings
         from django.contrib.auth import get_user_model
+        from django.core.cache import cache
         from .models import UserProfile
 
         uid_int = int(uid)
+        role_key = str(token_role or "")
+        is_testing = bool(getattr(_settings, "TESTING", False)) or ("test" in sys.argv)
+        cache_key = f"babifix:auth:active:v1:{uid_int}:{role_key}"
+        if not is_testing:
+            try:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return bool(cached)
+            except Exception:
+                pass
+
         User = get_user_model()
         user = User.objects.filter(pk=uid_int).only("id", "is_active", "is_staff", "is_superuser").first()
+        ok = True
         if not user or not user.is_active:
-            return False
-        prof = UserProfile.objects.filter(user_id=uid_int).only("role", "active").first()
-        if prof is not None and not prof.active:
-            return False
-        # Empêcher un token obsolète de conserver des droits admin si le rôle a été retiré
-        if token_role == "admin":
-            is_admin_now = bool(user.is_staff or user.is_superuser or (prof and prof.role in ("admin", "super_admin")))
-            if not is_admin_now:
-                return False
-        return True
+            ok = False
+        else:
+            prof = UserProfile.objects.filter(user_id=uid_int).only("role", "active").first()
+            if prof is not None and not prof.active:
+                ok = False
+            elif token_role == "admin":
+                is_admin_now = bool(
+                    user.is_staff
+                    or user.is_superuser
+                    or (prof and prof.role in ("admin", "super_admin"))
+                )
+                if not is_admin_now:
+                    ok = False
+
+        if not is_testing:
+            try:
+                cache.set(cache_key, ok, 30 if ok else 5)
+            except Exception:
+                pass
+        return ok
     except (TypeError, ValueError):
         return False
 

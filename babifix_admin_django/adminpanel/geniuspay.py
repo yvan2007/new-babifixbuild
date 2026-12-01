@@ -175,6 +175,16 @@ def _apply_payment_phase(reservation, payment) -> str:
             EscrowService.release_funds(reservation)
         except Exception:
             pass
+        try:
+            from .services.fidelite_service import FideliteService
+            from .services.referral_service import ReferralService
+            FideliteService.award_for_reservation(reservation)
+            if reservation.client_user_id:
+                ReferralService.validate_first_booking_reward(reservation.client_user)
+            if reservation.assigned_provider_id and getattr(reservation.assigned_provider, "user_id", None):
+                ReferralService.validate_first_booking_reward(reservation.assigned_provider.user)
+        except Exception:
+            pass
     return "solde"
 
 
@@ -566,23 +576,37 @@ def geniuspay_initiate(request):
     if is_caution:
         payment_commission = Decimal("0")
         payment_ref = f"CAUTION-{reservation.reference}-{uuid.uuid4().hex[:6].upper()}"
-        payment_montant_saved = str(reservation.caution_montant or montant_int)
+        # Stocker montant_int (caution + frais de mise en relation) afin que la
+        # verification webhook _finalize_completed_payment ne rejette pas en 400 amount_mismatch.
+        payment_montant_saved = str(montant_int)
     else:
-        # Commission proportionnelle au paiement (alignee sur Devis / WalletService)
+        # Commission alignee sur EscrowService / Devis.
+        from .services.escrow_service import EscrowService
         from .services.wallet_service import _get_effective_commission_rate
-        devis = (
-            reservation.devis_set.filter(statut="ACCEPTE").order_by("-created_at").first()
-            or reservation.devis_set.filter(statut="ENVOYE").order_by("-created_at").first()
-        )
-        if devis and devis.commission_rate is not None:
-            comm_rate = Decimal(str(devis.commission_rate)) / Decimal("100")
-        elif reservation.assigned_provider:
-            comm_rate = _get_effective_commission_rate(reservation.assigned_provider)
-        elif total > 0 and reservation.commission:
-            comm_rate = Decimal(str(reservation.commission)) / total
+        if reservation.payment_type == Reservation.PaymentType.ESPECES:
+            # En mode ESPECES, le paiement en ligne regle la commission plateforme
+            # (et eventuellement un surplus jusqu'au minimum 500 FCFA reverse au presta).
+            _eq = EscrowService.quote(reservation)
+            _expected_comm = (
+                _eq.commission_montant
+                if _eq.devis_id
+                else Decimal(str(reservation.commission or montant_int))
+            )
+            payment_commission = min(Decimal(str(montant_int)), _expected_comm).quantize(Decimal("1"))
         else:
-            comm_rate = Decimal("0.18")
-        payment_commission = (Decimal(str(montant_int)) * comm_rate).quantize(Decimal("1"))
+            devis = (
+                reservation.devis_set.filter(statut="ACCEPTE").order_by("-created_at").first()
+                or reservation.devis_set.filter(statut="ENVOYE").order_by("-created_at").first()
+            )
+            if devis and devis.commission_rate is not None:
+                comm_rate = Decimal(str(devis.commission_rate)) / Decimal("100")
+            elif reservation.assigned_provider:
+                comm_rate = _get_effective_commission_rate(reservation.assigned_provider)
+            elif total > 0 and reservation.commission:
+                comm_rate = Decimal(str(reservation.commission)) / total
+            else:
+                comm_rate = Decimal("0.18")
+            payment_commission = (Decimal(str(montant_int)) * comm_rate).quantize(Decimal("1"))
         payment_ref = "GPAY-" + uuid.uuid4().hex[:10].upper()
         payment_montant_saved = str(montant_int)
 

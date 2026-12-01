@@ -452,6 +452,8 @@ class _ClientHomePageState extends State<ClientHomePage>
   StreamSubscription<RemoteMessage>? _clientFcmOpenedSub;
   Timer? _clientPollTimer;
   Timer? _clientWsReconnectTimer;
+  bool _isAppForeground = true;
+  bool _clientWsConnected = false;
   bool _clientSyncSeeded = false;
   final Set<String> _knownClientServerNotifIds = <String>{};
   int _clientPollCycle = 0;
@@ -765,15 +767,12 @@ class _ClientHomePageState extends State<ClientHomePage>
   }
 
   Future<void> _refreshUnreadChat() async {
-    final t = authToken;
+    final t = await BabifixUserStore.getApiToken();
     if (t == null || t.isEmpty) return;
     try {
-      final res = await http
-          .get(
-            Uri.parse('${babifixApiBaseUrl()}/api/messages/unread-total'),
-            headers: {'Authorization': 'Bearer $t'},
-          )
-          .timeout(const Duration(seconds: 12));
+      final res = await BabifixUserStore.authGet(
+        '/api/messages/unread-total',
+      ).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final n = jsonInt(data['total']);
@@ -784,15 +783,21 @@ class _ClientHomePageState extends State<ClientHomePage>
 
   void _startClientRealtimePolling() {
     _clientPollTimer?.cancel();
-    _clientPollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
-      if (!mounted) return;
+    // Polling intelligent : 20s hors WS, 60s si WS connecte, pause en arriere-plan.
+    _clientPollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!mounted || !_isAppForeground) return;
       final t = authToken;
       if (t == null || t.isEmpty) return;
       _clientPollCycle++;
+      if (_clientWsConnected && _clientPollCycle % 3 != 0) {
+        return;
+      }
       _syncClientServerNotifications();
       _refreshUnreadChat();
       if (_clientPollCycle % 2 == 0) {
         _loadClientHomeData();
+      }
+      if (_clientPollCycle % 6 == 0) {
         BabifixRemoteConfig.instance.refresh();
       }
     });
@@ -813,8 +818,10 @@ class _ClientHomePageState extends State<ClientHomePage>
       );
       _clientWsChannel?.sink.close();
       _clientWsChannel = WebSocketChannel.connect(uri);
+      _clientWsConnected = true;
       final ch = _clientWsChannel!;
       _clientWsSub = ch.stream.listen((raw) {
+        _clientWsConnected = true;
         try {
           final m = jsonDecode(raw as String) as Map<String, dynamic>;
           final typ = '${m['type'] ?? ''}';
@@ -944,14 +951,16 @@ class _ClientHomePageState extends State<ClientHomePage>
           }
         } catch (_) {}
       }, onError: (_) {
+        _clientWsConnected = false;
         _clientWsReconnectTimer?.cancel();
-        _clientWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-          if (mounted && authToken != null) _attachClientRealtime();
+        _clientWsReconnectTimer = Timer(const Duration(seconds: 6), () {
+          if (mounted && authToken != null && _isAppForeground) _attachClientRealtime();
         });
       }, onDone: () {
+        _clientWsConnected = false;
         _clientWsReconnectTimer?.cancel();
-        _clientWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-          if (mounted && authToken != null) _attachClientRealtime();
+        _clientWsReconnectTimer = Timer(const Duration(seconds: 6), () {
+          if (mounted && authToken != null && _isAppForeground) _attachClientRealtime();
         });
       });
     } catch (_) {}
@@ -1295,16 +1304,25 @@ class _ClientHomePageState extends State<ClientHomePage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppForeground = false;
+      return;
+    }
     if (state == AppLifecycleState.resumed && mounted) {
+      _isAppForeground = true;
       BabifixRemoteConfig.instance.refresh();
       BabifixUserStore.isLoggedIn().then((logged) async {
         if (!logged || !mounted) return;
-        final tok = await BabifixUserStore.getApiToken();
+        final tok = await BabifixUserStore.ensureValidApiToken();
         if (tok != null && tok.isNotEmpty) {
           authToken = tok;
           BabifixFcm.registerTokenWithBackend(tok).catchError((_) {});
           _syncClientServerNotifications().catchError((_) {});
           _refreshUnreadChat().catchError((_) {});
+          _loadClientHomeData().catchError((_) {});
         }
       });
     }
@@ -5107,16 +5125,23 @@ class _ClientHomePageState extends State<ClientHomePage>
         r.status == 'Annulee' ||
         r.status == 'CANCELLED').toList();
 
-    // « En attente client » = le presta a terminé mais le client n'a PAS encore
-    // confirmé → ça reste ACTIF (à confirmer), jamais dans « Terminées », même
-    // si un flag résiduel (reçu/solde) traîne d'un test précédent.
+    bool isCashAwaitingHandshake(ClientReservation r) {
+      if (r.paymentType.toUpperCase() != 'ESPECES') return false;
+      final doneStatus = r.status == 'Terminee' || r.status == 'DONE' || r.clientConfirmed;
+      if (!doneStatus) return false;
+      return r.cashFlowStatus != 'validated' && !r.receiptAvailable;
+    }
+
+    // « En attente client » = le presta a termine mais le client n'a PAS encore
+    // confirme. Idem pour un paiement especes non encore valide par les 2 parties :
+    // la carte reste dans « En cours » tant que le reglement n'est pas boucle.
     final completed = reservations.where((r) =>
         !cancelled.contains(r) &&
-        !(r.status == 'En attente client' && !r.clientConfirmed) && (
+        !(r.status == 'En attente client' && !r.clientConfirmed) &&
+        !isCashAwaitingHandshake(r) &&
+        !_canDeclareCash(r) && (
         r.status == 'Terminee' ||
         r.status == 'DONE' ||
-        // Espèces : le statut backend reste « Confirmee » après la fin du
-        // chantier — on s'appuie sur la confirmation client / le reçu.
         r.clientConfirmed ||
         r.receiptAvailable)).toList();
 
@@ -5130,7 +5155,8 @@ class _ClientHomePageState extends State<ClientHomePage>
         r.status == 'En cours' ||
         r.canConfirmService ||
         r.canPay ||
-        _canDeclareCash(r))).toList();
+        _canDeclareCash(r) ||
+        isCashAwaitingHandshake(r))).toList();
 
     final pending = reservations.where((r) =>
         !cancelled.contains(r) &&
@@ -5974,55 +6000,18 @@ class _ClientHomePageState extends State<ClientHomePage>
                 ),
               ),
               if (_canDeclareCash(r)) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: 6),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                  child: SizedBox(
-                    height: 46,
-                    child: Dismissible(
-                      key: ValueKey('cash_${r.reference}'),
-                      direction: DismissDirection.startToEnd,
-                      confirmDismiss: (_) async {
-                        await _declareCashPayment(r);
-                        return false;
-                      },
-                      background: Container(
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF22C55E), Color(0xFF16A34A)],
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        alignment: Alignment.center,
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
-                            SizedBox(width: 6),
-                            Text('Lâcher pour confirmer',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13),
-                            ),
-                          ],
-                        ),
-                      ),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF22C55E).withValues(alpha: 0.3)),
-                          color: const Color(0xFF22C55E).withValues(alpha: 0.05),
-                        ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.swipe_rounded, color: Color(0xFF22C55E), size: 18),
-                            SizedBox(width: 6),
-                            Text('Glissez → pour déclarer le paiement espèces',
-                              style: TextStyle(color: Color(0xFF22C55E), fontWeight: FontWeight.w700, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: BabifixSlideToConfirm(
+                    key: ValueKey('cash_slide_${r.reference}'),
+                    label: 'Glisser : j\'ai paye en especes',
+                    confirmingLabel: 'Declaration en cours...',
+                    confirmedLabel: 'Paiement declare',
+                    color: const Color(0xFF059669),
+                    icon: Icons.payments_rounded,
+                    height: 54,
+                    onConfirmed: () => _declareCashPayment(r),
                   ),
                 ),
               ],
@@ -8517,7 +8506,7 @@ class _ClientHomePageState extends State<ClientHomePage>
 
   Future<bool> _declareCashPayment(ClientReservation r) async {
     if (r.reference.isEmpty) return false;
-    final token = await BabifixUserStore.getApiToken();
+    final token = await BabifixUserStore.ensureValidApiToken();
     if (token == null || token.isEmpty) {
       if (mounted) {
         showBabifixToast(
@@ -8592,9 +8581,11 @@ class _ClientHomePageState extends State<ClientHomePage>
               ),
               const SizedBox(height: 24),
               BabifixSlideToConfirm(
-                label: 'Glissez → j\'ai payé en espèces',
-                color: const Color(0xFF16A34A),
-                icon: Icons.money_rounded,
+                label: 'Glisser : j\'ai paye en especes',
+                confirmingLabel: 'Declaration en cours...',
+                confirmedLabel: 'Paiement declare',
+                color: const Color(0xFF059669),
+                icon: Icons.payments_rounded,
                 onConfirmed: () async {
                   final ok = await _declareCashPayment(r);
                   if (ok && ctx.mounted) Navigator.pop(ctx);
@@ -9061,16 +9052,13 @@ class _ClientHomePageState extends State<ClientHomePage>
   /// Le client REFUSE la visite proposée (tant que la caution n'est pas payée).
   /// Annule la demande côté serveur ; la réservation repart en cours.
   Future<void> _declineVisit(ClientReservation r) async {
-    if (authToken == null || r.reference.isEmpty) return;
+    if (r.reference.isEmpty) return;
+    final tok = await BabifixUserStore.ensureValidApiToken();
+    if (tok == null || tok.isEmpty) return;
+    authToken = tok;
     try {
-      final res = await http.post(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/reservations/${Uri.encodeComponent(r.reference)}/cancel-visit',
-        ),
-        headers: {
-          'Authorization': 'Bearer $authToken',
-          'Content-Type': 'application/json',
-        },
+      final res = await BabifixUserStore.authPost(
+        '/api/reservations/${Uri.encodeComponent(r.reference)}/cancel-visit',
         body: '{}',
       );
       if (!mounted) return;
@@ -9991,17 +9979,13 @@ class _ClientHomePageState extends State<ClientHomePage>
   }
 
   Future<void> _confirmPrestationClient(ClientReservation r) async {
-    if (authToken == null || r.reference.isEmpty) return;
+    if (r.reference.isEmpty) return;
+    final tok = await BabifixUserStore.ensureValidApiToken();
+    if (tok == null || tok.isEmpty) return;
+    authToken = tok;
     try {
-      final uri = Uri.parse(
-        '${babifixApiBaseUrl()}/api/client/reservations/${Uri.encodeComponent(r.reference)}/confirm-prestation',
-      );
-      final res = await http.post(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $authToken',
-          'Content-Type': 'application/json',
-        },
+      final res = await BabifixUserStore.authPost(
+        '/api/client/reservations/${Uri.encodeComponent(r.reference)}/confirm-prestation',
         body: '{}',
       );
       if (!mounted) return;
@@ -10154,16 +10138,12 @@ class _ClientHomePageState extends State<ClientHomePage>
     final noteText = noteCtrl.text.trim();
     noteCtrl.dispose();
     if (ok != true) return;
+    final tok = await BabifixUserStore.ensureValidApiToken();
+    if (tok == null || tok.isEmpty) return;
+    authToken = tok;
     try {
-      final uri = Uri.parse(
-        '${babifixApiBaseUrl()}/api/client/reservations/${Uri.encodeComponent(r.reference)}/pay-post-prestation',
-      );
-      final res = await http.post(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $authToken',
-          'Content-Type': 'application/json',
-        },
+      final res = await BabifixUserStore.authPost(
+        '/api/client/reservations/${Uri.encodeComponent(r.reference)}/pay-post-prestation',
         body: jsonEncode({
           'payment_method_id': selectedRef[0],
           'message': noteText,

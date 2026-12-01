@@ -17,19 +17,37 @@ import 'social_auth_service.dart';
 class BabifixUserStore {
   BabifixUserStore._();
 
-  static const _kSession = 'babifix_session_logged_in';
-  static const _kApiToken = 'babifix_api_token';
-  static const _kRefreshToken = 'babifix_refresh_token';
-  static const _kRole = 'babifix_account_role';
-  static const _kName = 'babifix_profile_name';
-  static const _kEmail = 'babifix_profile_email';
-  static const _kPhone = 'babifix_profile_phone';
-  static const _kAddress = 'babifix_profile_address';
-  static const _kAddressLat = 'babifix_profile_address_lat';
-  static const _kAddressLng = 'babifix_profile_address_lng';
-  static const _kAvatarB64 = 'babifix_profile_avatar_b64';
+  static const _kSession = 'client_babifix_session_logged_in';
+  static const _kLegacySession = 'babifix_session_logged_in';
+  static const _kApiToken = 'client_babifix_api_token';
+  static const _kRefreshToken = 'client_babifix_refresh_token';
+  static const _kLegacyApiToken = 'babifix_api_token';
+  static const _kLegacyRefreshToken = 'babifix_refresh_token';
+  static const _kRole = 'client_babifix_account_role';
+  static const _kName = 'client_babifix_profile_name';
+  static const _kEmail = 'client_babifix_profile_email';
+  static const _kPhone = 'client_babifix_profile_phone';
+  static const _kAddress = 'client_babifix_profile_address';
+  static const _kAddressLat = 'client_babifix_profile_address_lat';
+  static const _kAddressLng = 'client_babifix_profile_address_lng';
+  static const _kAvatarB64 = 'client_babifix_profile_avatar_b64';
 
+  static const Duration _kAuthTimeout = Duration(seconds: 40);
+
+  // Isolation stricte du Keychain iOS : accountName dedie a l'app Client
+  // pour eviter toute collision avec Babifix Pro sous le meme groupe
+  // de signature Sideloadly / Team ID.
   static final FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    iOptions: IOSOptions(
+      accountName: 'babifix_client_secure_v2',
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  // Lecture seule de migration securisee depuis l'ancien namespace partage.
+  // On ne supprime JAMAIS l'ancien namespace pour ne pas impacter l'app Pro.
+  static final FlutterSecureStorage _legacySecureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
@@ -39,6 +57,14 @@ class BabifixUserStore {
   static Future<String?> _readSecure(String key) async {
     try {
       return await _secureStorage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> _readLegacySecure(String key) async {
+    try {
+      return await _legacySecureStorage.read(key: key);
     } catch (_) {
       return null;
     }
@@ -56,8 +82,22 @@ class BabifixUserStore {
     } catch (_) {}
   }
 
+  static bool _isAllowedClientRole(String role) =>
+      role == 'client' || role == 'admin';
+
   static Future<String?> getApiToken() async {
-    return _readSecure(_kApiToken);
+    final v = await _readSecure(_kApiToken);
+    if (v != null && v.isNotEmpty) return v;
+    // Migration douce uniquement si le jeton herite appartient bien a un client.
+    final legacy = await _readLegacySecure(_kLegacyApiToken);
+    if (legacy != null && legacy.isNotEmpty) {
+      final role = extractJwtRole(legacy);
+      if (_isAllowedClientRole(role)) {
+        await _writeSecure(_kApiToken, legacy);
+        return legacy;
+      }
+    }
+    return null;
   }
 
   /// Verifie que le client dispose d'un jeton exploitable (tente un refresh
@@ -168,7 +208,17 @@ class BabifixUserStore {
   }
 
   static Future<String?> _getRefreshToken() async {
-    return _readSecure(_kRefreshToken);
+    final v = await _readSecure(_kRefreshToken);
+    if (v != null && v.isNotEmpty) return v;
+    final legacy = await _readLegacySecure(_kLegacyRefreshToken);
+    if (legacy != null && legacy.isNotEmpty) {
+      final role = extractJwtRole(legacy);
+      if (_isAllowedClientRole(role)) {
+        await _writeSecure(_kRefreshToken, legacy);
+        return legacy;
+      }
+    }
+    return null;
   }
 
   /// Tries to obtain a fresh access token using the stored refresh token.
@@ -189,7 +239,9 @@ class BabifixUserStore {
   static Future<String?> _performRefreshAccessToken() async {
     final refresh = await _getRefreshToken();
     if (refresh == null || refresh.isEmpty) {
-      _lastRefreshRejectedByServer = true;
+      // Ne pas considerer une absence locale ou une erreur temporaire Keychain
+      // comme un rejet explicite du serveur.
+      _lastRefreshRejectedByServer = false;
       return null;
     }
     _lastRefreshRejectedByServer = false;
@@ -198,12 +250,18 @@ class BabifixUserStore {
         Uri.parse('${babifixApiBaseUrl()}/api/auth/refresh/'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'refresh': refresh}),
-      ).timeout(const Duration(seconds: 25));
+      ).timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final newAccess = (data['access'] ?? data['token']) as String?;
         final newRefresh = data['refresh'] as String?;
         if (newAccess != null && newAccess.isNotEmpty) {
+          final role = extractJwtRole(newAccess);
+          if (role.isNotEmpty && !_isAllowedClientRole(role)) {
+            _lastRefreshRejectedByServer = true;
+            await socialDemoLogin();
+            return null;
+          }
           await _saveApiToken(newAccess);
           if (newRefresh != null && newRefresh.isNotEmpty) {
             await _saveRefreshToken(newRefresh);
@@ -227,7 +285,7 @@ class BabifixUserStore {
     String url, {
     Map<String, String> extraHeaders = const {},
   }) async {
-    var token = await getApiToken();
+    var token = await ensureValidApiToken();
     final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
     final sw = Stopwatch()..start();
     var res = await http.get(
@@ -236,16 +294,16 @@ class BabifixUserStore {
         if (token != null) 'Authorization': 'Bearer $token',
         ...extraHeaders,
       },
-    ).timeout(const Duration(seconds: 40));
+    ).timeout(_kAuthTimeout);
     var refreshed = false;
-    if (res.statusCode == 401) {
+    if (res.statusCode == 401 && token != null && token.isNotEmpty) {
       refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
         res = await http.get(
           Uri.parse(fullUrl),
           headers: {'Authorization': 'Bearer $fresh', ...extraHeaders},
-        ).timeout(const Duration(seconds: 40));
+        ).timeout(_kAuthTimeout);
       }
     }
     await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
@@ -267,7 +325,7 @@ class BabifixUserStore {
     Map<String, String> extraHeaders = const {},
     Object? body,
   }) async {
-    var token = await getApiToken();
+    var token = await ensureValidApiToken();
     final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
     final headers = {
       if (token != null) 'Authorization': 'Bearer $token',
@@ -275,9 +333,11 @@ class BabifixUserStore {
       ...extraHeaders,
     };
     final sw = Stopwatch()..start();
-    var res = await http.post(Uri.parse(fullUrl), headers: headers, body: body);
+    var res = await http
+        .post(Uri.parse(fullUrl), headers: headers, body: body)
+        .timeout(_kAuthTimeout);
     var refreshed = false;
-    if (res.statusCode == 401) {
+    if (res.statusCode == 401 && token != null && token.isNotEmpty) {
       refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
@@ -286,7 +346,9 @@ class BabifixUserStore {
           'Content-Type': 'application/json',
           ...extraHeaders,
         };
-        res = await http.post(Uri.parse(fullUrl), headers: h2, body: body);
+        res = await http
+            .post(Uri.parse(fullUrl), headers: h2, body: body)
+            .timeout(_kAuthTimeout);
       }
     }
     await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
@@ -306,15 +368,17 @@ class BabifixUserStore {
     String url, {
     Object? body,
   }) async {
-    var token = await getApiToken();
+    var token = await ensureValidApiToken();
     final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
     final headers = {
       if (token != null) 'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
     };
-    var res = await http.patch(Uri.parse(fullUrl), headers: headers, body: body);
+    var res = await http
+        .patch(Uri.parse(fullUrl), headers: headers, body: body)
+        .timeout(_kAuthTimeout);
     var refreshed = false;
-    if (res.statusCode == 401) {
+    if (res.statusCode == 401 && token != null && token.isNotEmpty) {
       refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
@@ -322,7 +386,9 @@ class BabifixUserStore {
           'Authorization': 'Bearer $fresh',
           'Content-Type': 'application/json',
         };
-        res = await http.patch(Uri.parse(fullUrl), headers: h2, body: body);
+        res = await http
+            .patch(Uri.parse(fullUrl), headers: h2, body: body)
+            .timeout(_kAuthTimeout);
       }
     }
     await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
@@ -330,15 +396,17 @@ class BabifixUserStore {
   }
 
   static Future<http.Response> authDelete(String url) async {
-    var token = await getApiToken();
+    var token = await ensureValidApiToken();
     final fullUrl = url.startsWith('http') ? url : '${babifixApiBaseUrl()}$url';
     final headers = {
       if (token != null) 'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
     };
-    var res = await http.delete(Uri.parse(fullUrl), headers: headers);
+    var res = await http
+        .delete(Uri.parse(fullUrl), headers: headers)
+        .timeout(_kAuthTimeout);
     var refreshed = false;
-    if (res.statusCode == 401) {
+    if (res.statusCode == 401 && token != null && token.isNotEmpty) {
       refreshed = true;
       final fresh = await refreshAccessToken();
       if (fresh != null) {
@@ -346,7 +414,9 @@ class BabifixUserStore {
           'Authorization': 'Bearer $fresh',
           'Content-Type': 'application/json',
         };
-        res = await http.delete(Uri.parse(fullUrl), headers: h2);
+        res = await http
+            .delete(Uri.parse(fullUrl), headers: h2)
+            .timeout(_kAuthTimeout);
       }
     }
     await _purgeIfSessionRejected(res, afterRefreshFailure: refreshed);
@@ -355,13 +425,18 @@ class BabifixUserStore {
 
   static Future<bool> isLoggedIn() async {
     final p = await SharedPreferences.getInstance();
-    final hasSessionKey = p.containsKey(_kSession);
+    var hasSessionKey = p.containsKey(_kSession);
+    if (!hasSessionKey && p.containsKey(_kLegacySession)) {
+      final legacyFlag = p.getBool(_kLegacySession) ?? false;
+      await p.setBool(_kSession, legacyFlag);
+      hasSessionKey = true;
+    }
     final flagged = p.getBool(_kSession) ?? false;
     var access = await getApiToken();
     final refresh = await _getRefreshToken();
     if (!hasSessionKey) {
       // Sur iOS, le Keychain survit a une reinstallation alors que SharedPreferences
-      // est vierge : purge uniquement lors d'une vraie reinstallation.
+      // est vierge : purge uniquement le namespace client isole lors d'une reinstallation.
       if ((access != null && access.isNotEmpty) ||
           (refresh != null && refresh.isNotEmpty)) {
         await _saveApiToken(null);
@@ -382,7 +457,7 @@ class BabifixUserStore {
     final role = extracted.isNotEmpty
         ? extracted
         : (p.getString(_kRole) ?? '').trim().toLowerCase();
-    if (role.isNotEmpty && role != 'client' && role != 'admin') {
+    if (role.isNotEmpty && !_isAllowedClientRole(role)) {
       await _saveApiToken(null);
       await _saveRefreshToken(null);
       await _saveAccountRole(null);
@@ -429,14 +504,9 @@ class BabifixUserStore {
   /// Silencieux en cas d'échec réseau (on garde les valeurs locales).
   static Future<void> hydrateProfileFromServer() async {
     try {
-      final token = await getApiToken();
+      final token = await ensureValidApiToken();
       if (token == null || token.isEmpty) return;
-      final res = await http
-          .get(
-            Uri.parse('${babifixApiBaseUrl()}/api/auth/me'),
-            headers: {'Authorization': 'Bearer $token'},
-          )
-          .timeout(const Duration(seconds: 12));
+      final res = await authGet('/api/auth/me');
       if (res.statusCode != 200) return;
       final d = jsonDecode(res.body) as Map<String, dynamic>;
       final serverName = (d['name'] ?? '').toString().trim();
@@ -480,16 +550,7 @@ class BabifixUserStore {
         body['phone_e164'] = phone.trim();
       }
       if (body.isEmpty) return;
-      await http
-          .post(
-            Uri.parse('${babifixApiBaseUrl()}/api/auth/me'),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 12));
+      await authPost('/api/auth/me', body: jsonEncode(body));
     } catch (_) {
       // Silencieux : la valeur locale reste enregistrée.
     }
@@ -794,17 +855,14 @@ class BabifixUserStore {
     await prefs.remove(_kPhone);
     await prefs.remove(_kAddress);
     await prefs.remove(_kAvatarB64);
-    await _secureStorage.delete(key: _kApiToken);
-    await _secureStorage.delete(key: _kRefreshToken);
-    await _secureStorage.delete(key: _kEmail);
-    await _secureStorage.delete(key: _kPhone);
-    await _secureStorage.delete(key: _kAddress);
-    await _secureStorage.delete(key: _kAddressLat);
-    await _secureStorage.delete(key: _kAddressLng);
-    await _secureStorage.delete(key: _kAvatarB64);
-    await _secureStorage.delete(key: _kName);
-    await _secureStorage.delete(key: _kEmail);
-    await _secureStorage.delete(key: _kPhone);
-    await _secureStorage.delete(key: _kAvatarB64);
+    await _deleteSecure(_kApiToken);
+    await _deleteSecure(_kRefreshToken);
+    await _deleteSecure(_kEmail);
+    await _deleteSecure(_kPhone);
+    await _deleteSecure(_kAddress);
+    await _deleteSecure(_kAddressLat);
+    await _deleteSecure(_kAddressLng);
+    await _deleteSecure(_kAvatarB64);
+    await _deleteSecure(_kName);
   }
 }

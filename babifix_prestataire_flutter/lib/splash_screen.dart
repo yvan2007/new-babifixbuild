@@ -101,10 +101,8 @@ class _BabifixPrestataireSplashScreenState
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      home: Scaffold(
-        body: Stack(
+    final scaffold = Scaffold(
+      body: Stack(
           fit: StackFit.expand,
           children: [
             // Fond dégradé navy avec teinte chaude
@@ -321,7 +319,13 @@ class _BabifixPrestataireSplashScreenState
             ),
           ],
         ),
-      ),
+    );
+    if (Directionality.maybeOf(context) != null) {
+      return scaffold;
+    }
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: scaffold,
     );
   }
 

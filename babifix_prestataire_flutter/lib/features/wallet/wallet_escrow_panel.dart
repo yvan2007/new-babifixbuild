@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../services/babifix_api.dart';
 import '../../shared/services/babifix_user_store.dart';
 import 'escrow_payments_screen.dart';
@@ -70,7 +70,13 @@ class _WalletEscrowPanelState extends State<WalletEscrowPanel> {
       double locked = 0;
       int cnt = 0;
       for (final q in quotes) {
-        if (q != null && q.fundsReleasedAt == null && q.netPrestataire > 0) {
+        // Seuls les paiements Mobile Money dont l'acompte est effectivement verse
+        // et pas encore libere constituent des fonds bloques en sequestre.
+        if (q != null &&
+            !q.isCash &&
+            q.acompteValide &&
+            q.fundsReleasedAt == null &&
+            q.netPrestataire > 0) {
           locked += q.netPrestataire;
           cnt++;
         }
@@ -88,7 +94,7 @@ class _WalletEscrowPanelState extends State<WalletEscrowPanel> {
 
   String _fmt(double amount) {
     if (widget.hidden) return '••••• FCFA';
-    return '${NumberFormat('#,##0', 'fr_FR').format(amount.round())} FCFA';
+    return formatFcfa(amount.round());
   }
 
   @override

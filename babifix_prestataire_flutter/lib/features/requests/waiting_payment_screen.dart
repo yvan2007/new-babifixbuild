@@ -1,10 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
-import '../../shared/auth_utils.dart' show readStoredApiToken;
+import '../../shared/auth_utils.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 
@@ -64,29 +63,29 @@ class _WaitingPaymentScreenState extends State<WaitingPaymentScreen>
   }
 
   Future<void> _loadReservation() async {
-    final token = await readStoredApiToken();
+    final token = await ensureValidProApiToken();
     if (token == null) {
-      setState(() {
-        _loading = false;
-        _error = 'Non connecté';
-      });
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Non connecte';
+        });
+      }
       return;
     }
     try {
-      final res = await http.get(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests'
-          '?reference=${Uri.encodeComponent(widget.reservationReference)}',
-        ),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await babifixAuthGet(
+        '/api/prestataire/requests'
+        '?reference=${Uri.encodeComponent(widget.reservationReference)}',
       );
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        final requests = data['requests'] as List<dynamic>? ?? [];
-        final found = requests.cast<Map<String, dynamic>>().firstWhere(
+        final rawList = (data['items'] ?? data['requests']) as List<dynamic>? ?? [];
+        final found = rawList.cast<Map<String, dynamic>>().firstWhere(
           (r) => r['reference'] == widget.reservationReference,
-          orElse: () => requests.isNotEmpty
-              ? requests.first as Map<String, dynamic>
+          orElse: () => rawList.isNotEmpty
+              ? rawList.first as Map<String, dynamic>
               : <String, dynamic>{},
         );
         if (found.isNotEmpty) {
@@ -107,6 +106,7 @@ class _WaitingPaymentScreenState extends State<WaitingPaymentScreen>
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = 'Erreur de connexion';
         _loading = false;
@@ -114,27 +114,32 @@ class _WaitingPaymentScreenState extends State<WaitingPaymentScreen>
     }
   }
 
+  int _pollTicks = 0;
+
   Future<void> _checkStatus() async {
     if (!mounted) return;
-    final token = await readStoredApiToken();
+    if (++_pollTicks > 60) {
+      _pollTimer?.cancel();
+      return;
+    }
+    final token = await ensureValidProApiToken();
     if (token == null) return;
     try {
-      final res = await http.get(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests'
-          '?reference=${Uri.encodeComponent(widget.reservationReference)}',
-        ),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await babifixAuthGet(
+        '/api/prestataire/requests'
+        '?reference=${Uri.encodeComponent(widget.reservationReference)}',
+        timeout: const Duration(seconds: 12),
       );
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        final requests = data['requests'] as List<dynamic>? ?? [];
-        final found = requests.cast<Map<String, dynamic>>().firstWhere(
+        final rawList = (data['items'] ?? data['requests']) as List<dynamic>? ?? [];
+        final found = rawList.cast<Map<String, dynamic>>().firstWhere(
           (r) => r['reference'] == widget.reservationReference,
           orElse: () => <String, dynamic>{},
         );
         if (found.isEmpty) return;
-        // Garder la fiche à jour (montant, statut) pendant l'attente.
+        // Garder la fiche a jour (montant, statut) pendant l'attente.
         if (mounted) setState(() => _reservation = found);
         final status = '${found['status'] ?? ''}'.toUpperCase();
         if (status == 'CONFIRMEE' || status == 'DEVIS_ACCEPTE') {

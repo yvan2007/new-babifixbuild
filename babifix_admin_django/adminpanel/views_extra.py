@@ -2366,7 +2366,16 @@ def api_prestataire_payments_history(request):
     if not provider:
         return JsonResponse({"error": "Profil prestataire introuvable"}, status=404)
 
-    payments = Payment.objects.filter(prestataire=provider.nom).order_by("-created_at", "-id")[:100]
+    payments = (
+        Payment.objects.filter(
+            Q(reservation__assigned_provider=provider) | Q(prestataire=provider.nom)
+        )
+        .exclude(reference__startswith="PREMIUM-")
+        .exclude(reference__startswith="CAUTION-")
+        .select_related("reservation", "reservation__client_user")
+        .distinct()
+        .order_by("-created_at", "-id")[:100]
+    )
     result = []
     for pay in payments:
         res = pay.reservation

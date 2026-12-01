@@ -332,8 +332,13 @@ class EscrowQuote {
   final double amountDueOnline;
   final double cashRemainderDueToProvider;
   final bool acompteValide;
+  final bool soldeValide;
   final String mobileMoneyOperator;
   final DateTime? fundsReleasedAt;
+  final double remiseArtisan;
+  final double cautionDeduiteMontant;
+  final double remiseFidelite;
+  final double cashMinimumSurplus;
 
   const EscrowQuote({
     required this.reference,
@@ -348,16 +353,21 @@ class EscrowQuote {
     required this.amountDueOnline,
     required this.cashRemainderDueToProvider,
     required this.acompteValide,
+    this.soldeValide = false,
     this.mobileMoneyOperator = '',
     this.fundsReleasedAt,
     this.commissionRate = 18,
+    this.remiseArtisan = 0,
+    this.cautionDeduiteMontant = 0,
+    this.remiseFidelite = 0,
+    this.cashMinimumSurplus = 0,
   });
 
-  /// Taux RÉEL (envoyé par le serveur, ex. 18). NE PAS le reconstituer en
+  /// Taux REEL (envoye par le serveur, ex. 18). NE PAS le reconstituer en
   /// divisant commissionMontant par totalDevis : depuis que la commission
-  /// est calculée sur le reste APRÈS caution (pas sur le total brut), ce
-  /// calcul donnait un pourcentage faux (13 % au lieu de 18 %) dès qu'une
-  /// caution avait été déduite.
+  /// est calculee sur le reste APRES caution (pas sur le total brut), ce
+  /// calcul donnait un pourcentage faux (13 % au lieu de 18 %) des qu'une
+  /// caution avait ete deduite.
   final int commissionRate;
 
   factory EscrowQuote.fromJson(Map<String, dynamic> j) => EscrowQuote(
@@ -375,9 +385,14 @@ class EscrowQuote {
         cashRemainderDueToProvider:
             _asDouble(j['cash_remainder_due_to_provider']),
         acompteValide: j['acompte_valide'] == true,
+        soldeValide: j['solde_valide'] == true,
         mobileMoneyOperator: _asStr(j['mobile_money_operator']),
         fundsReleasedAt: _asDate(j['funds_released_at']),
         commissionRate: _asInt(j['commission_rate'], 18),
+        remiseArtisan: _asDouble(j['remise_artisan']),
+        cautionDeduiteMontant: _asDouble(j['caution_deduite_montant']),
+        remiseFidelite: _asDouble(j['remise_fidelite']),
+        cashMinimumSurplus: _asDouble(j['cash_minimum_surplus']),
       );
 
   bool get isCash => strategy == EscrowStrategy.cashCommissionOnly;

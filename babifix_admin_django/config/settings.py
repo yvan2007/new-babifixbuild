@@ -271,7 +271,7 @@ else:
 _database_url = os.getenv("DATABASE_URL", "").strip()
 _pg_db = os.getenv("POSTGRES_DB", "").strip()
 _mysql_db = (os.getenv("MYSQL_DATABASE") or os.getenv("MYSQL_NAME") or "").strip()
-_db_conn_max_age = int(os.getenv("DJANGO_CONN_MAX_AGE", "120"))
+_db_conn_max_age = int(os.getenv("DJANGO_CONN_MAX_AGE", "600"))
 
 if _database_url:
     import dj_database_url

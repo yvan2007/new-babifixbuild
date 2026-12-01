@@ -81,38 +81,14 @@ class ReferralService:
             if new_profile.referral_code_used:
                 return ReferralResult(success=False, error="code_already_used")
 
-            # ← CORRECTION: assigned FK correctement
+            # Lier le filleul au parrain (anti-fraude : les bonus sont credites
+            # a la 1ere reservation terminee via validate_first_booking_reward,
+            # conformement aux conditions affichees dans l'app).
             new_profile.recommended_by = parrain_profile.user
             new_profile.referral_code_used = code.upper().strip()
             new_profile.save(update_fields=["recommended_by", "referral_code_used"])
 
-            # Créditer le parrain (compteur + wallet si Provider)
-            parrain_profile.referral_credits_earned = (
-                (parrain_profile.referral_credits_earned or 0) + cls.CREDIT_PARRAIN
-            )
-            parrain_profile.save(update_fields=["referral_credits_earned"])
-
-            # Si le parrain est un prestataire → créditer son wallet
-            try:
-                from adminpanel.models import Provider, WalletTransaction
-                parrain_provider = Provider.objects.filter(user=parrain_profile.user).first()
-                if parrain_provider:
-                    parrain_provider.solde_fcfa = (
-                        (parrain_provider.solde_fcfa or 0) + cls.CREDIT_PARRAIN
-                    )
-                    parrain_provider.save(update_fields=["solde_fcfa"])
-                    WalletTransaction.objects.create(
-                        provider=parrain_provider,
-                        tx_type="credit",
-                        amount_fcfa=cls.CREDIT_PARRAIN,
-                        reference=f"REFERRAL-{new_user.username}",
-                        description=f"Bonus parrainage : {new_user.username} a rejoint BABIFIX avec votre code",
-                        status="success",
-                    )
-            except Exception as exc:
-                logger.warning("Erreur crédit wallet parrain: %s", exc)
-
-            logger.info("Referral appliqué: filleul=%s parrain=%s", new_user.id, parrain_profile.user_id)
+            logger.info("Referral applique: filleul=%s parrain=%s", new_user.id, parrain_profile.user_id)
             return ReferralResult(success=True)
 
         except Exception as e:
@@ -120,42 +96,87 @@ class ReferralService:
             return ReferralResult(success=False, error="application_failed")
 
     @classmethod
+    def _credit_user_reward(cls, target_user: User, amount: int, reference: str, description: str) -> None:
+        """Credite un utilisateur (wallet si prestataire, credit fidelite si client)."""
+        from decimal import Decimal
+        from adminpanel.models import Provider, WalletTransaction
+
+        provider = Provider.objects.select_for_update().filter(user=target_user).first()
+        if provider:
+            if WalletTransaction.objects.filter(provider=provider, reference=reference).exists():
+                return
+            provider.solde_fcfa = (provider.solde_fcfa or Decimal("0")) + Decimal(str(amount))
+            provider.save(update_fields=["solde_fcfa"])
+            WalletTransaction.objects.create(
+                provider=provider,
+                tx_type="credit",
+                amount_fcfa=Decimal(str(amount)),
+                reference=reference,
+                description=description,
+                status="success",
+            )
+            return
+
+        prof, _ = UserProfile.objects.select_for_update().get_or_create(user=target_user)
+        prof.fidelite_credit_fcfa = (prof.fidelite_credit_fcfa or Decimal("0")) + Decimal(str(amount))
+        prof.save(update_fields=["fidelite_credit_fcfa"])
+
+    @classmethod
     @transaction.atomic
     def validate_first_booking_reward(cls, user: User) -> bool:
         """
-        Crédite le bonus 1ère réservation du filleul (1000 FCFA dans wallet).
-        Appelé automatiquement quand un paiement est confirmé.
+        Credite les bonus parrainage a la 1ere prestation terminee du filleul :
+          - Parrain : CREDIT_PARRAIN (2 000 FCFA) -> wallet si pro, credit fidelite si client
+          - Filleul : CREDIT_FILLEUL (1 000 FCFA) -> wallet si pro, credit fidelite si client
+        Idempotent et strictement reserve aux utilisateurs effectivement parraines.
         """
         try:
-            profile = UserProfile.objects.select_related("recommended_by").filter(user=user).first()
-            if not profile or profile.referral_bonus_applied:
+            profile = (
+                UserProfile.objects.select_for_update()
+                .select_related("recommended_by")
+                .filter(user=user)
+                .first()
+            )
+            if not profile or not profile.recommended_by_id or profile.referral_bonus_applied:
                 return False
 
             profile.referral_bonus_applied = True
             profile.save(update_fields=["referral_bonus_applied"])
 
-            # Créditer le filleul si prestataire
+            # 1. Recompenser le filleul
             try:
-                from adminpanel.models import Provider, WalletTransaction
-                provider = Provider.objects.filter(user=user).first()
-                if provider:
-                    provider.solde_fcfa = (provider.solde_fcfa or 0) + cls.CREDIT_FILLEUL
-                    provider.save(update_fields=["solde_fcfa"])
-                    WalletTransaction.objects.create(
-                        provider=provider,
-                        tx_type="credit",
-                        amount_fcfa=cls.CREDIT_FILLEUL,
-                        reference="REFERRAL-BONUS",
-                        description=f"Bonus filleul parrainage — 1ère réservation",
-                        status="success",
-                    )
+                cls._credit_user_reward(
+                    user,
+                    cls.CREDIT_FILLEUL,
+                    reference=f"REFERRAL-BONUS-{user.id}",
+                    description="Bonus filleul parrainage (1ere reservation terminee)",
+                )
             except Exception as exc:
-                logger.warning("Erreur crédit wallet filleul: %s", exc)
+                logger.warning("Erreur credit bonus filleul user=%s: %s", user.id, exc)
 
-            logger.info("Bonus 1ère réservation appliqué pour user=%s", user.id)
+            # 2. Recompenser le parrain
+            parrain_user = profile.recommended_by
+            if parrain_user:
+                try:
+                    parrain_profile, _ = UserProfile.objects.select_for_update().get_or_create(user=parrain_user)
+                    parrain_profile.referral_credits_earned = (
+                        (parrain_profile.referral_credits_earned or 0) + cls.CREDIT_PARRAIN
+                    )
+                    parrain_profile.save(update_fields=["referral_credits_earned"])
+                    cls._credit_user_reward(
+                        parrain_user,
+                        cls.CREDIT_PARRAIN,
+                        reference=f"REFERRAL-{user.id}",
+                        description=f"Bonus parrainage : 1ere mission de {user.username}",
+                    )
+                except Exception as exc:
+                    logger.warning("Erreur credit bonus parrain user=%s: %s", parrain_user.id, exc)
+
+            logger.info("Bonus parrainage 1ere reservation applique : filleul=%s parrain=%s", user.id, profile.recommended_by_id)
             return True
 
         except Exception:
+            logger.exception("Erreur validate_first_booking_reward user=%s", getattr(user, "id", None))
             return False
 
     @classmethod

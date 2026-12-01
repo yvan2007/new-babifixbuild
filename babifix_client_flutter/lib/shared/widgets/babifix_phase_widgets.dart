@@ -13,15 +13,13 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../models/babifix_models.dart';
 
 // ---------------------------------------------------------------------------
-// Format monétaire FCFA
+// Format monetaire FCFA (unifie : ex. « 22 400 FCFA »)
 // ---------------------------------------------------------------------------
-String fmtMoney(num v) {
-  final f = NumberFormat.decimalPattern('fr_FR');
-  return '${f.format(v.round())} F CFA';
-}
+String fmtMoney(num v) => formatFcfa(v);
 
 // ---------------------------------------------------------------------------
 // DevisCardWidget — rendu Kanban pro

@@ -102,7 +102,7 @@ def get_dynamic_tier_configs() -> tuple[dict[str, Any], dict[str, dict[str, Any]
         },
     }
     try:
-        cache.set(cache_key, (standard, premium), 25)
+        cache.set(cache_key, (standard, premium), 60)
     except Exception:
         pass
     return standard, premium
@@ -230,7 +230,7 @@ def build_public_platform_config() -> dict[str, Any]:
         "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else "",
     }
     try:
-        cache.set(cache_key, payload, 20)
+        cache.set(cache_key, payload, 120)
     except Exception:
         pass
     return payload

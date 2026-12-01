@@ -106,24 +106,16 @@ class LocationReporter with WidgetsBindingObserver {
       final token = await BabifixUserStore.getApiToken();
       if (token == null || token.isEmpty) return;
 
-      final resp = await http
-          .post(
-            Uri.parse(
-              '${babifixApiBaseUrl()}/api/prestataire/location/update',
-            ),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'latitude': pos.latitude,
-              'longitude': pos.longitude,
-              // Ne jamais ecraser la ville configuree par le prestataire avec un ping GPS automatique.
-              'explicit_city': false,
-              if (ville != null && ville.isNotEmpty) 'ville': ville,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
+      final resp = await BabifixUserStore.authPost(
+        '/api/prestataire/location/update',
+        body: jsonEncode({
+          'latitude': pos.latitude,
+          'longitude': pos.longitude,
+          // Ne jamais ecraser la ville configuree par le prestataire avec un ping GPS automatique.
+          'explicit_city': false,
+          if (ville != null && ville.isNotEmpty) 'ville': ville,
+        }),
+      ).timeout(const Duration(seconds: 12));
 
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         _lastPushAt = DateTime.now();

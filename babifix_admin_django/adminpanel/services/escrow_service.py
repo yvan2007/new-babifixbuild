@@ -181,10 +181,13 @@ def _total_client_du(reservation, devis) -> Decimal:
     montant, mais l'écran de PAIEMENT (ce service) affichait l'ancien, faux :
     d'où les deux montants contradictoires vus par le client.
     """
-    reste = Decimal(str(getattr(reservation, "montant", 0) or 0))
-    if reste > 0:
-        return reste
-    # Repli : devis pas encore accepté (montant non initialisé).
+    from adminpanel.models import Devis
+    # Tant que le devis n'est pas encore ACCEPTE, reservation.montant peut
+    # contenir une estimation pre-devis obsolete : on calcule depuis le devis.
+    if getattr(devis, "statut", None) == Devis.Statut.ACCEPTE:
+        reste = Decimal(str(getattr(reservation, "montant", 0) or 0))
+        if reste > 0:
+            return reste
     reste_avant_remise = _reste_apres_caution(reservation, devis)
     remise = Decimal(str(getattr(reservation, "remise_fidelite", 0) or 0))
     reste = reste_avant_remise - remise
@@ -254,11 +257,13 @@ class EscrowService:
         cash_minimum_surplus = Decimal("0")
         if reservation.payment_type == Reservation.PaymentType.ESPECES:
             strategy = "CASH_COMMISSION_ONLY"
-            amount_due = commission
+            remise_fid = Decimal(str(getattr(reservation, "remise_fidelite", 0) or 0))
+            # Remise fidelite absorbee par BABIFIX dans sa commission (le net presta reste intact).
+            amount_due = max(Decimal("0"), commission - remise_fid)
             # B12 : Force le minimum acceptable Mobile Money. Si la
-            # commission seule est trop faible (devis < ~2 800 FCFA),
-            # on prélève le minimum et on note le surplus pour le
-            # reverser au presta à la confirmation.
+            # commission nette est trop faible (devis < ~2 800 FCFA),
+            # on preleve le minimum et on note le surplus pour le
+            # reverser au presta a la confirmation.
             if amount_due > 0 and amount_due < MIN_ONLINE_PAYMENT_XOF:
                 cash_minimum_surplus = MIN_ONLINE_PAYMENT_XOF - amount_due
                 amount_due = MIN_ONLINE_PAYMENT_XOF
@@ -266,15 +271,10 @@ class EscrowService:
             if cash_remainder < 0:
                 cash_remainder = Decimal("0")
         else:
-            # Mobile Money en deux temps : 30 % d'acompte à la réservation,
-            # puis 70 % de solde à la fin (avant confirmation). Tout reste en
-            # escrow jusqu'à la confirmation client (release_funds).
+            # Mobile Money en deux temps : 30 % d'acompte a la reservation,
+            # puis 70 % de solde a la fin (avant confirmation). Tout reste en
+            # escrow jusqu'a la confirmation client (release_funds).
             montant_verse = Decimal(str(reservation.montant_verse or 0))
-            # ATTENTION : `reste` (calculé plus haut) exclut délibérément la
-            # remise fidélité : c'est la base de la commission/du net presta,
-            # que la remise ne doit jamais réduire. Ce que le CLIENT règle,
-            # lui, doit bien inclure la remise : `_total_client_du` est la
-            # seule source correcte ici (reste ET remise).
             total_client = _total_client_du(reservation, devis)
             if not reservation.acompte_valide:
                 strategy = "MOBILE_DEPOSIT"  # phase 1 : acompte
@@ -284,11 +284,11 @@ class EscrowService:
                 amount_due = total_client - montant_verse
             if amount_due < 0:
                 amount_due = Decimal("0")
-            # B12 : garde-fou montant minimum GeniusPay (sans dépasser le total).
+            # B12 : garde-fou montant minimum GeniusPay (sans depasser le reste du par le client).
             if amount_due > 0 and amount_due < MIN_ONLINE_PAYMENT_XOF:
                 amount_due = MIN_ONLINE_PAYMENT_XOF
-                if amount_due > total:
-                    amount_due = total
+                if amount_due > total_client:
+                    amount_due = total_client
             cash_remainder = Decimal("0")
 
         return EscrowQuote(
@@ -915,10 +915,11 @@ class EscrowService:
             from adminpanel.push_dispatch import _schedule
 
             if ok:
-                title = "BABIFIX : Remboursement effectué"
+                title = "BABIFIX : Remboursement effectue"
+                refund_str = f"{res.refund_owed_fcfa:,.0f}".replace(",", " ")
                 body = (
-                    f"Votre remboursement de {res.refund_owed_fcfa:,.0f} FCFA "
-                    f"(litige {res.reference}) a été versé sur votre compte Mobile Money."
+                    f"Votre remboursement de {refund_str} FCFA "
+                    f"(litige {res.reference}) a ete verse sur votre compte Mobile Money."
                 )
                 ev = "refund.completed"
             else:

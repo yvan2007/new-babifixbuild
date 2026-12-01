@@ -313,16 +313,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     }
 
     setState(() => _isSubmitting = true);
-    final token = await readStoredApiToken();
     try {
-      final res = await http.post(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests/${widget.reference}/decision',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-        },
+      final res = await babifixAuthPost(
+        '/api/prestataire/requests/${Uri.encodeComponent(widget.reference)}/decision',
         body: jsonEncode({'decision': decision}),
       );
 

@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/services/haptics_service.dart';
 import '../../shared/widgets/babifix_page_route.dart';
@@ -114,18 +115,27 @@ class _EarningsScreenState extends State<EarningsScreen>
 
   List<Map<String, String>> _parseTransactions(dynamic raw) {
     if (raw is! List) return [];
-    return raw
-        .map(
-          (e) => {
-            'client': '${e['client']}',
-            'service': '${e['service']}',
-            'gross': '${e['gross']}',
-            'commission': '${e['commission']}',
-            'net': '${e['net']}',
-            'status': '${e['status']}',
-          },
-        )
-        .toList();
+    return raw.whereType<Map>().map((e) {
+      final grossFmt = formatFcfaAlways(e['gross']);
+      final commRaw = e['commission'];
+      final commNum = (commRaw is num)
+          ? commRaw.round()
+          : (double.tryParse('${commRaw ?? 0}')?.round() ?? 0);
+      final commFmt = commNum > 0
+          ? '-${formatFcfa(commNum)}'
+          : formatFcfa(0);
+      final netFmt = formatFcfaAlways(e['net']);
+      return {
+        'date': '${e['date'] ?? ''}',
+        'client': '${e['client'] ?? 'Client'}',
+        'service': '${e['service'] ?? 'Prestation'}',
+        'gross': grossFmt,
+        'commission': commFmt,
+        'net': netFmt,
+        'amount': '${e['amount'] ?? e['net'] ?? 0}',
+        'status': '${e['status'] ?? ''}',
+      };
+    }).toList();
   }
 
   List<_BarData> _parseChart(List raw) {
@@ -168,17 +178,7 @@ class _EarningsScreenState extends State<EarningsScreen>
     }
   }
 
-  String _formatFcfa(int v) {
-    if (v >= 1000000) {
-      return '${(v / 1000000).toStringAsFixed(1)} M FCFA';
-    }
-    if (v >= 1000) {
-      final k = v ~/ 1000;
-      final r = v % 1000;
-      return r == 0 ? '$k 000 FCFA' : '$v FCFA';
-    }
-    return '$v FCFA';
-  }
+  String _formatFcfa(int v) => formatFcfa(v);
 
   @override
   Widget build(BuildContext context) {

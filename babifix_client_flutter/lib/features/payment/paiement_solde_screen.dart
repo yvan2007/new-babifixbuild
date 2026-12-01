@@ -3,9 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 
-import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../babifix_money.dart';
 import '../../user_store.dart';
@@ -66,7 +64,7 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
   @override
   void initState() {
     super.initState();
-    _solde = widget.montantTotal - widget.acompte;
+    _solde = (widget.montantTotal - widget.acompte).roundToDouble().clamp(0, widget.montantTotal);
 
     _pulseCtrl = AnimationController(
       vsync: this,
@@ -119,19 +117,20 @@ class _PaiementSoldeScreenState extends State<PaiementSoldeScreen>
       _error = null;
     });
 
-    final token = await BabifixUserStore.getApiToken();
-    if (token == null) return;
+    final token = await BabifixUserStore.ensureValidApiToken();
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Session expiree. Veuillez vous reconnecter.';
+        });
+      }
+      return;
+    }
 
     try {
-      final uri = Uri.parse(
-        '${babifixApiBaseUrl()}/api/client/reservations/${widget.reservationReference}/pay-solde',
-      );
-      final resp = await http.post(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final resp = await BabifixUserStore.authPost(
+        '/api/client/reservations/${widget.reservationReference}/pay-solde',
         body: jsonEncode({
           'payment_method': _operator,
           'phone': phone,

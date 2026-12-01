@@ -456,22 +456,37 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
     );
   }
 
-  /// Récapitulatif clair du règlement : montre ce qui a DÉJÀ été réglé et ce
-  /// qu'il reste — pour éviter de croire que le total est reprélevé à la fin.
+  /// Recapitulatif clair du reglement : montre ce qui a DEJA ete regle et ce
+  /// qu'il reste, pour eviter de croire que le total est repreleve a la fin.
   Widget _paymentRecap(EscrowQuote q) {
-    final acompteDejaRegle = (q.totalDevis - q.cashRemainderDueToProvider);
+    final bool soldeDu = q.isMobile && q.acompteValide && q.amountDueOnline > 0;
+    final double acompteDejaRegle =
+        (q.totalDevis - q.cashRemainderDueToProvider - q.cautionDeduiteMontant - q.remiseFidelite)
+            .clamp(0.0, q.totalDevis);
     final lines = <Widget>[
       _recapLine('Total du devis', fmtMoney(q.totalDevis), bold: true),
+      if (q.cautionDeduiteMontant > 0)
+        _recapLine(
+          'Caution de visite deja deduite',
+          '-${fmtMoney(q.cautionDeduiteMontant)}',
+          color: BabifixDesign.ciGreen,
+        ),
+      if (q.remiseFidelite > 0)
+        _recapLine(
+          'Reduction fidelite / parrainage',
+          '-${fmtMoney(q.remiseFidelite)}',
+          color: BabifixDesign.ciGreen,
+        ),
     ];
     if (q.isCash) {
       lines.addAll([
         _recapLine(
-          'Acompte déjà réglé en ligne (commission)',
-          '${fmtMoney(acompteDejaRegle)}  ✓',
+          'Deja regle en ligne (commission)',
+          '${fmtMoney(acompteDejaRegle > 0 ? acompteDejaRegle : q.commissionMontant)}  ✓',
           color: BabifixDesign.ciGreen,
         ),
         _recapLine(
-          'Reste à régler en espèces au prestataire',
+          'Reste a regler en especes au prestataire',
           fmtMoney(q.cashRemainderDueToProvider),
           color: BabifixDesign.ciBlue,
           bold: true,
@@ -479,11 +494,15 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
       ]);
     } else {
       lines.addAll([
-        _recapLine('Commission plateforme (déjà retenue)',
+        _recapLine('Commission plateforme (deja retenue)',
             fmtMoney(q.commissionMontant)),
-        _recapLine('Versé au prestataire maintenant',
-            fmtMoney(q.netPrestataire),
-            color: BabifixDesign.ciGreen, bold: true),
+        _recapLine(
+            soldeDu
+                ? 'Solde restant a regler en ligne'
+                : 'Verse au prestataire apres confirmation',
+            soldeDu ? fmtMoney(q.amountDueOnline) : fmtMoney(q.netPrestataire),
+            color: soldeDu ? BabifixDesign.ciBlue : BabifixDesign.ciGreen,
+            bold: true),
       ]);
     }
     return Container(

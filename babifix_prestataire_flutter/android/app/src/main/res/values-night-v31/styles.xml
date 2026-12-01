@@ -13,8 +13,8 @@
         <item name="android:windowSplashScreenBackground">@color/babifix_navy</item>
         <!-- Pas de cercle de fond derrière l'icône splash -->
         <item name="android:windowSplashScreenIconBackgroundColor">@color/babifix_navy</item>
-        <!-- Notre logo BABIFIX (PNG transparent) -->
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/babifix_logo</item>
+        <!-- Icone transparente : le logo s'anime une seule fois dans le splash Flutter -->
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_none</item>
         <!-- Status bar transparente pour fondu propre -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>

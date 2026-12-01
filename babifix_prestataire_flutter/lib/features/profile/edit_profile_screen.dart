@@ -82,11 +82,14 @@ class _EditProfilePrestataireScreenState
 
   Future<void> _loadProfile() async {
     final token = await _token();
-    if (token == null) { setState(() => _loading = false); return; }
+    if (!mounted) return;
+    if (token == null) {
+      setState(() => _loading = false);
+      return;
+    }
     try {
-      final res = await http
-          .get(Uri.parse('$_base/api/prestataire/profile'), headers: {'Authorization': 'Bearer $token'})
-          .timeout(const Duration(seconds: 10));
+      final res = await babifixAuthGet('$_base/api/prestataire/profile');
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final d = jsonDecode(res.body) as Map<String, dynamic>;
         _nomCtrl.text = d['nom'] as String? ?? '';
@@ -105,8 +108,12 @@ class _EditProfilePrestataireScreenState
           _lon = (d['longitude'] as num?)?.toDouble();
           _loading = false;
         });
-      } else { setState(() => _loading = false); }
-    } catch (_) { setState(() => _loading = false); }
+      } else {
+        setState(() => _loading = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   /// Applique une position choisie (GPS, tap carte ou selecteur plein ecran),
@@ -361,6 +368,7 @@ class _EditProfilePrestataireScreenState
       }
       final ext = x.path.split('.').last.toLowerCase();
       final mime = ext == 'png' ? 'image/png' : 'image/jpeg';
+      if (!mounted) return;
       setState(() {
         _portraitB64 = 'data:$mime;base64,${base64Encode(bytes)}';
         _error = null;
@@ -865,11 +873,11 @@ class _EditProfilePrestataireScreenState
               children: [
                 Expanded(child: _CniUploaderPremium(label: 'Recto', currentUrl: _cniRectoUrl,
                     uploadEndpoint: '$_base/api/prestataire/upload/cni-recto/', authToken: widget.authToken,
-                    onUploaded: (url) => setState(() => _cniRectoUrl = url))),
+                    onUploaded: (url) { if (mounted) setState(() => _cniRectoUrl = url); })),
                 const SizedBox(width: 12),
                 Expanded(child: _CniUploaderPremium(label: 'Verso', currentUrl: _cniVersoUrl,
                     uploadEndpoint: '$_base/api/prestataire/upload/cni-verso/', authToken: widget.authToken,
-                    onUploaded: (url) => setState(() => _cniVersoUrl = url))),
+                    onUploaded: (url) { if (mounted) setState(() => _cniVersoUrl = url); })),
               ],
             ),
           ),
@@ -1169,40 +1177,46 @@ class _CniUploaderPremiumState extends State<_CniUploaderPremium> {
   Future<void> _pick() async {
     final picker = ImagePicker();
     final xfile = await picker.pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 1800);
-    if (xfile == null) return;
+    if (xfile == null || !mounted) return;
     setState(() => _uploading = true);
     final token = await _token();
+    if (!mounted) return;
     try {
       final req = http.MultipartRequest('POST', Uri.parse(widget.uploadEndpoint));
       req.headers['Authorization'] = 'Bearer $token';
       req.files.add(await http.MultipartFile.fromPath('file', xfile.path));
       final streamed = await req.send().timeout(const Duration(seconds: 30));
       final body = await streamed.stream.bytesToString();
+      if (!mounted) return;
       if (streamed.statusCode == 200) {
         final data = jsonDecode(body) as Map<String, dynamic>;
         final url = data['url'] as String? ?? '';
         setState(() => _url = url);
         widget.onUploaded(url);
-        if (mounted) showBabifixToast(
-        context,
-        type: BabifixToastType.info,
-        message: '${widget.label} uploade',
-      );
+        showBabifixToast(
+          context,
+          type: BabifixToastType.info,
+          message: '${widget.label} uploade',
+        );
       } else {
         final err = (jsonDecode(body) as Map<String, dynamic>)['error'] ?? 'Erreur upload';
-        if (mounted) showBabifixToast(
-        context,
-        type: BabifixToastType.info,
-        message: err.toString(),
-      );
+        showBabifixToast(
+          context,
+          type: BabifixToastType.info,
+          message: err.toString(),
+        );
       }
     } catch (_) {
-      if (mounted) showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Erreur reseau',
-      );
-    } finally { if (mounted) setState(() => _uploading = false); }
+      if (mounted) {
+        showBabifixToast(
+          context,
+          type: BabifixToastType.error,
+          message: 'Erreur reseau',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
   }
 
   @override
@@ -1293,17 +1307,34 @@ class _PortfolioEditorPremiumState extends State<_PortfolioEditorPremium> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final token = await _token();
-    if (token == null) { setState(() => _loading = false); return; }
+    if (!mounted) return;
+    if (token == null) {
+      setState(() => _loading = false);
+      return;
+    }
     try {
-      final res = await http.get(Uri.parse('${widget.apiBase}/api/prestataire/portfolio'),
-          headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 10));
+      final res = await babifixAuthGet(
+        '${widget.apiBase}/api/prestataire/portfolio',
+        timeout: const Duration(seconds: 20),
+      );
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        setState(() { _photos = ((data['photos'] as List?) ?? []).cast<Map<String, dynamic>>().toList(); _loading = false; });
-      } else { setState(() => _loading = false); }
-    } catch (_) { setState(() => _loading = false); }
+        setState(() {
+          _photos = ((data['photos'] as List?) ?? [])
+              .cast<Map<String, dynamic>>()
+              .toList();
+          _loading = false;
+        });
+      } else {
+        setState(() => _loading = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Widget _buildPhoto(String src, double size) {
@@ -1322,43 +1353,55 @@ class _PortfolioEditorPremiumState extends State<_PortfolioEditorPremium> {
   Future<void> _addPhoto() async {
     final picker = ImagePicker();
     final xfile = await picker.pickImage(source: ImageSource.gallery, imageQuality: 60, maxWidth: 1024);
-    if (xfile == null) return;
+    if (xfile == null || !mounted) return;
     final bytes = await xfile.readAsBytes();
+    if (!mounted) return;
     final ext = xfile.path.split('.').last.toLowerCase();
     final mime = ext == 'png' ? 'image/png' : 'image/jpeg';
     final b64 = 'data:$mime;base64,${base64Encode(bytes)}';
     setState(() => _uploading = true);
-    final token = await _token();
     try {
-      final res = await http.post(Uri.parse('${widget.apiBase}/api/prestataire/portfolio'),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-          body: jsonEncode({'photo': b64, 'caption': ''}));
-      if (res.statusCode == 200) { _load(); }
-      else {
-        final err = jsonDecode(res.body)['error'] ?? 'Erreur';
-        if (mounted) showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Impossible d\'ajouter : $err',
+      final res = await babifixAuthPost(
+        '${widget.apiBase}/api/prestataire/portfolio',
+        body: jsonEncode({'photo': b64, 'caption': ''}),
+        timeout: const Duration(seconds: 30),
       );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        await _load();
+      } else {
+        final err = jsonDecode(res.body)['error'] ?? 'Erreur';
+        if (mounted) {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.error,
+            message: 'Impossible d\'ajouter : $err',
+          );
+        }
       }
     } catch (_) {
-      if (mounted) showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Erreur reseau',
-      );
+      if (mounted) {
+        showBabifixToast(
+          context,
+          type: BabifixToastType.error,
+          message: 'Erreur reseau',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
-    setState(() => _uploading = false);
   }
 
   Future<void> _deletePhoto(int idx) async {
     final token = await _token();
+    if (!mounted) return;
     try {
       final req = http.Request('DELETE', Uri.parse('${widget.apiBase}/api/prestataire/portfolio/$idx'));
       req.headers['Authorization'] = 'Bearer $token';
-      final streamedRes = await req.send().timeout(const Duration(seconds: 10));
-      if (streamedRes.statusCode == 200) _load();
+      final streamedRes = await req.send().timeout(const Duration(seconds: 15));
+      if (streamedRes.statusCode == 200 && mounted) {
+        await _load();
+      }
     } catch (_) {}
   }
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../babifix_money.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_skeleton.dart';
@@ -154,7 +155,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                         itemCount: _payments.length,
                         itemBuilder: (_, i) {
                           final p = _payments[i];
-                          final isCompleted = (p['etat'] as String?) == 'COMPLETE';
+                          final etatStr = '${p['etat'] ?? ''}'.toUpperCase();
+                          final isCompleted = etatStr == 'COMPLETE' || etatStr == 'PAYE';
                           final date = (p['date'] as String? ?? '').split('T')[0];
                           return Container(
                             margin: const EdgeInsets.only(bottom: 10),
@@ -239,7 +241,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                     Text('Brut', style: TextStyle(color: sub, fontSize: 12.5)),
                                     const Spacer(),
                                     Text(
-                                      '${p['montant_brut'] ?? 0} FCFA',
+                                      formatFcfaAlways(p['montant_brut']),
                                       style: TextStyle(
                                         color: text,
                                         fontSize: 12.5,
@@ -254,7 +256,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                     Text('Commission', style: TextStyle(color: sub, fontSize: 12.5)),
                                     const Spacer(),
                                     Text(
-                                      '-${p['commission'] ?? 0} FCFA',
+                                      '-${formatFcfaAlways(p['commission'])}',
                                       style: const TextStyle(
                                         color: BabifixDesign.error,
                                         fontSize: 12.5,
@@ -276,7 +278,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                     ),
                                     const Spacer(),
                                     Text(
-                                      '${p['net'] ?? 0} FCFA',
+                                      formatFcfaAlways(p['net']),
                                       style: TextStyle(
                                         color: accent,
                                         fontWeight: FontWeight.w800,

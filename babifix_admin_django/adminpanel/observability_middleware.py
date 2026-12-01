@@ -60,7 +60,7 @@ def _resolve_user_label(request) -> str:
         role = "staff" if getattr(user, "is_staff", False) else "user"
         return f"{uname} ({role})"[:120]
     uid = getattr(request, "api_user_id", None)
-    urole = getattr(request, "api_user_role", "")
+    urole = getattr(request, "api_role", "") or getattr(request, "api_user_role", "")
     if uid:
         return f"API #{uid} ({urole or 'jwt'})"[:120]
     auth_hdr = (request.META.get("HTTP_AUTHORIZATION") or "").strip()
@@ -135,6 +135,8 @@ class BabifixObservabilityMiddleware:
 
         slow_threshold = float(getattr(settings, "BABIFIX_SLOW_REQUEST_MS", 800))
         is_slow = duration_ms >= slow_threshold and not path.startswith(SKIP_SLOW_PREFIXES)
+        if status_code < 400 and not is_slow:
+            return response
         resolved_label = _resolve_user_label(request)
 
         if status_code >= 500 and not getattr(request, "_babifix_exc_logged", False):
@@ -189,6 +191,7 @@ class BabifixObservabilityMiddleware:
                 client_ip=build_client_ip(request),
                 user_agent=request.META.get("HTTP_USER_AGENT", ""),
                 ram_mb=get_process_ram_mb(),
+                dedup_window_seconds=120,
             )
 
         return response

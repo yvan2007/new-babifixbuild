@@ -99,7 +99,6 @@ class BabifixPrestataireApp extends StatefulWidget {
 
 class _BabifixPrestataireAppState extends State<BabifixPrestataireApp> {
   AppPaletteMode paletteMode = AppPaletteMode.white;
-  bool _loadedPrefs = false;
 
   @override
   void initState() {
@@ -109,25 +108,19 @@ class _BabifixPrestataireAppState extends State<BabifixPrestataireApp> {
   }
 
   Future<void> _loadPalette() async {
-    // Charge les prefs ET garde un délai minimum pour laisser l'animation
-    // du splash respirer (1800ms ≈ animation entrée + 1 boucle de loader).
-    final started = DateTime.now();
+    // Chargement non bloquant de la palette : on evite ainsi un premier splash
+    // artificiel de 1800ms avant celui de _PrestataireFlow (double splash).
     final p = await SharedPreferences.getInstance();
     final vStr = p.getString('prestataire_palette') ?? 'white';
-    final elapsed = DateTime.now().difference(started);
-    const minSplash = Duration(milliseconds: 1800);
-    if (elapsed < minSplash) {
-      await Future.delayed(minSplash - elapsed);
-    }
     if (!mounted) return;
-    setState(() {
-      paletteMode = switch (vStr) {
-        'blue' => AppPaletteMode.blue,
-        'light' => AppPaletteMode.light,
-        _ => AppPaletteMode.white,
-      };
-      _loadedPrefs = true;
-    });
+    final nextMode = switch (vStr) {
+      'blue' => AppPaletteMode.blue,
+      'light' => AppPaletteMode.light,
+      _ => AppPaletteMode.white,
+    };
+    if (nextMode != paletteMode) {
+      setState(() => paletteMode = nextMode);
+    }
   }
 
   Future<void> _setPalette(AppPaletteMode m) async {
@@ -282,9 +275,6 @@ class _BabifixPrestataireAppState extends State<BabifixPrestataireApp> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_loadedPrefs) {
-      return const BabifixPrestataireSplashScreen();
-    }
     return MaterialApp(
       navigatorKey: zegoNavigatorKey,
       debugShowCheckedModeBanner: false,
@@ -357,11 +347,22 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppForeground = false;
+      return;
+    }
     if (state == AppLifecycleState.resumed && mounted) {
+      _isAppForeground = true;
       BabifixRemoteConfig.instance.refresh();
       readStoredApiToken().then((tok) {
         if (tok != null && tok.isNotEmpty) {
           BabifixFcm.registerTokenWithBackend(tok).catchError((_) {});
+          _syncServerNotifications(tok);
+          _refreshPendingRequestsCount();
+          _refreshUnreadChat();
           if (current == 'pending') {
             _bootstrapSession();
           }
@@ -437,6 +438,8 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
   Timer? _proPollTimer;
   Timer? _proWsReconnectTimer;
   Timer? _clientEventsWsReconnectTimer;
+  bool _isAppForeground = true;
+  bool _proWsConnected = false;
   bool _proSyncSeeded = false;
   final Set<String> _knownProServerNotifIds = <String>{};
   int _proPollCycle = 0;
@@ -502,9 +505,9 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
   }
 
   void _startCategoryPolling() {
-    // Les catégories changent très rarement (ajout admin ponctuel) : inutile de
-    // poller toutes les 5 s · ça martelait le serveur en continu. 60 s suffit.
-    _categorySyncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+    // Les categories changent tres rarement : 120 s et uniquement au premier plan.
+    _categorySyncTimer = Timer.periodic(const Duration(seconds: 120), (_) {
+      if (!_isAppForeground) return;
       _checkCategoriesUpdate();
     });
   }
@@ -757,12 +760,14 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
       for (final raw in items) {
         if (raw is! Map) continue;
         final st = '${raw['status'] ?? raw['statut'] ?? ''}'.trim();
+        final cfs = '${raw['cash_flow_status'] ?? ''}'.trim().toLowerCase();
         if (st == 'En attente' ||
             st == 'DEMANDE_ENVOYEE' ||
             st == 'DEVIS_EN_COURS' ||
             st == 'DEVIS_ACCEPTE' ||
             st == 'Confirmee' ||
-            st == 'Litige') {
+            st == 'Litige' ||
+            cfs == 'pending_prestataire') {
           actionable++;
         }
       }
@@ -792,7 +797,9 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         });
       }
       final nextHash = Object.hashAll(
-        items.take(25).map((e) => e is Map ? '${e['id']}:${e['status']}' : '$e'),
+        items.take(25).map((e) => e is Map
+            ? '${e['id']}:${e['status']}:${e['cash_flow_status']}:${e['solde_valide']}'
+            : '$e'),
       );
       if (_lastRequestsHash != -1 && nextHash != _lastRequestsHash) {
         babifixReservationsTick.value++;
@@ -804,15 +811,21 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
   void _startProRealtimePolling() {
     _proPollTimer?.cancel();
     _refreshPendingRequestsCount();
-    _proPollTimer = Timer.periodic(const Duration(seconds: 8), (_) async {
-      if (!mounted) return;
+    // Polling intelligent : 15s hors WS, 45s si WS connecte, pause en arriere-plan.
+    _proPollTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (!mounted || !_isAppForeground) return;
       final t = await readStoredApiToken();
       if (t == null || t.isEmpty) return;
       _proPollCycle++;
+      if (_proWsConnected && _proPollCycle % 3 != 0) {
+        return;
+      }
       await _syncServerNotifications(t);
       await _refreshPendingRequestsCount();
       if (_proPollCycle % 2 == 0) {
         await _refreshUnreadChat();
+      }
+      if (_proPollCycle % 8 == 0) {
         await BabifixRemoteConfig.instance.refresh();
       }
     });
@@ -835,6 +848,16 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
 
 
   Future<void> _bootstrapSession() async {
+    final bootstrapStarted = DateTime.now();
+    Future<void> ensureMinSplash() async {
+      if (current != 'bootstrap') return;
+      final elapsed = DateTime.now().difference(bootstrapStarted);
+      const minSplash = Duration(milliseconds: 1100);
+      if (elapsed < minSplash) {
+        await Future.delayed(minSplash - elapsed);
+      }
+    }
+
     var t = await readStoredApiToken();
     if (t == null || t.isEmpty) {
       t = await babifixRefreshAccessToken();
@@ -842,15 +865,13 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
     final tokenRole = extractBabifixTokenRole(t);
     if (t == null ||
         t.isEmpty ||
-        (tokenRole.isNotEmpty &&
-            tokenRole != 'prestataire' &&
-            tokenRole != 'provider' &&
-            tokenRole != 'admin')) {
+        (tokenRole.isNotEmpty && !isAllowedProRole(tokenRole))) {
       if (t != null && t.isNotEmpty) {
         await clearStoredSessionTokens();
       }
       final prefs = await SharedPreferences.getInstance();
       final seenOnboarding = prefs.getBool(_onboardingKey) ?? false;
+      await ensureMinSplash();
       if (mounted) setState(() => current = seenOnboarding ? 'landing' : 'onboarding');
       return;
     }
@@ -1278,8 +1299,10 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         '$base/ws/prestataire/events/?token=${Uri.encodeQueryComponent(jwt)}',
       );
       final ch = WebSocketChannel.connect(uri);
+      _proWsConnected = true;
       _wsSub = ch.stream.listen(
         (raw) {
+          _proWsConnected = true;
           try {
             final m = jsonDecode(raw as String) as Map<String, dynamic>;
             final t = '${m['type'] ?? ''}';
@@ -1298,7 +1321,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
               _pushPrestataireNotif(
                 category: 'message',
                 title: 'Nouveau message',
-                body: 'Un client vous a contacté.',
+                body: 'Un client vous a contacte.',
                 actionRoute: 'messages',
               );
             } else if (t == 'notification.created') {
@@ -1318,15 +1341,21 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
                       : BabifixNotifSeverity.important,
                 );
               }
-            } else if (t.contains('payment')) {
+            } else if (t.contains('payment') ||
+                t == 'wallet.credited' ||
+                t.contains('rating') ||
+                t.contains('devis')) {
+              babifixReservationsTick.value++;
               _syncServerNotifications(jwt);
-              _pushPrestataireNotif(
-                category: 'paiement',
-                title: 'Paiement mis a jour',
-                body: 'Un mouvement financier a ete enregistre.',
-                actionRoute: 'wallet',
-                severity: BabifixNotifSeverity.important,
-              );
+              if (t.contains('payment') || t == 'wallet.credited') {
+                _pushPrestataireNotif(
+                  category: 'paiement',
+                  title: 'Paiement mis a jour',
+                  body: 'Un mouvement financier a ete enregistre.',
+                  actionRoute: 'wallet',
+                  severity: BabifixNotifSeverity.important,
+                );
+              }
             } else if (t == 'call.incoming' || t == 'call.ended' || t == 'call.rejected' || t == 'call.answered') {
               final pl = m['payload'];
               if (pl is Map) {
@@ -1384,15 +1413,17 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
           } catch (_) {}
         },
         onError: (_) {
+          _proWsConnected = false;
           _proWsReconnectTimer?.cancel();
-          _proWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted) _connectPrestataireWs(jwt);
+          _proWsReconnectTimer = Timer(const Duration(seconds: 6), () {
+            if (mounted && _isAppForeground) _connectPrestataireWs(jwt);
           });
         },
         onDone: () {
+          _proWsConnected = false;
           _proWsReconnectTimer?.cancel();
-          _proWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted) _connectPrestataireWs(jwt);
+          _proWsReconnectTimer = Timer(const Duration(seconds: 6), () {
+            if (mounted && _isAppForeground) _connectPrestataireWs(jwt);
           });
         },
       );

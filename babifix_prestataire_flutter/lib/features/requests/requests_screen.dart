@@ -48,26 +48,19 @@ class _RequestsScreenState extends State<RequestsScreen> {
   bool _expandCompleted = false;
   bool _expandRefused = false;
   final Set<String> _expandedRefs = <String>{};
-  Timer? _autoRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     items = <_RequestItem>[];
     _initSession();
-    // Auto-refresh : le presta voit les nouvelles demandes / mises à jour
-    // d'exigences sans avoir à tirer pour rafraîchir. 20 s = bon compromis.
-    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted && !loading) _loadRequests(silent: true);
-    });
-    // Rafraîchissement INSTANTANÉ dès qu'un événement temps réel touche une
-    // réservation (statut/devis/acompte/démarrage/fin) — sans attendre le
-    // timer de 20 s ni tirer pour rafraîchir.
+    // Rafraichissement pilote par WebSocket + polling central (main.dart) via
+    // babifixReservationsTick : evite le double polling simultane.
     babifixReservationsTick.addListener(_onReservationsTick);
-    // Ouverture DIRECTE d'une réservation après un tap sur une notification
-    // (la référence est posée par main.dart).
+    // Ouverture DIRECTE d'une reservation apres un tap sur une notification
+    // (la reference est posee par main.dart).
     babifixOpenReservationRef.addListener(_onOpenReservationRef);
-    // Cas où la référence a été posée AVANT que cet écran ne s'ouvre.
+    // Cas ou la reference a ete posee AVANT que cet ecran ne s'ouvre.
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _onOpenReservationRef());
   }
@@ -107,7 +100,6 @@ class _RequestsScreenState extends State<RequestsScreen> {
 
   @override
   void dispose() {
-    _autoRefreshTimer?.cancel();
     babifixReservationsTick.removeListener(_onReservationsTick);
     babifixOpenReservationRef.removeListener(_onOpenReservationRef);
     _searchCtrl.dispose();
@@ -131,20 +123,55 @@ class _RequestsScreenState extends State<RequestsScreen> {
     }).toList();
   }
 
-  /// Align\u00e9 UML / API : nouveau flow devis
+  /// True si la prestation est terminee cote travaux mais attend encore
+  /// le reglement especes + la confirmation de reception par le prestataire.
+  static bool isCashAwaitingConfirmation({
+    required String apiStatus,
+    required String paymentType,
+    required String cashFlowStatus,
+    bool soldeValide = false,
+  }) {
+    final t = apiStatus.trim();
+    final isDone = t == 'Terminee' ||
+        t == 'DONE' ||
+        t.toLowerCase().contains('termin');
+    if (!isDone) return false;
+    if (paymentType.trim().toUpperCase() != 'ESPECES') return false;
+    if (soldeValide) return false;
+    return cashFlowStatus.trim().toLowerCase() != 'validated';
+  }
+
+  /// Aligne UML / API : nouveau flow devis
   /// pending (DEMANDE_ENVOYEE), devis_pending (DEVIS_EN_COURS), devis_sent (DEVIS_ENVOYE),
-  /// active (DEVIS_ACCEPTE, INTERVENTION_EN_COURS, Confirmee, En cours), completed, refused.
-  static String _bucketFromApi(String raw) {
+  /// active (DEVIS_ACCEPTE, INTERVENTION_EN_COURS, Confirmee, En cours, Terminee especes non confirmees),
+  /// completed, refused.
+  static String _bucketFromApi(
+    String raw, {
+    String paymentType = '',
+    String cashFlowStatus = '',
+    bool soldeValide = false,
+  }) {
     final t = raw.trim();
     if (t == 'Annulee' || t.toLowerCase().contains('annul')) return 'refused';
-    // « En attente client » = travaux terminés, en attente de confirmation du
-    // client. Doit rester dans le flux actif (PAS dans les nouvelles demandes,
-    // même si le libellé contient « attente »).
+    // « En attente client » = travaux termines, en attente de confirmation du
+    // client. Doit rester dans le flux actif (PAS dans les nouvelles demandes).
     if (t == 'En attente client') return 'active';
-    if (t == 'En attente' || t.toLowerCase().contains('attente'))
+    if (t == 'En attente' || t.toLowerCase().contains('attente')) {
       return 'pending';
-    if (t == 'Terminee' || t.toLowerCase().contains('termin'))
+    }
+    if (isCashAwaitingConfirmation(
+      apiStatus: t,
+      paymentType: paymentType,
+      cashFlowStatus: cashFlowStatus,
+      soldeValide: soldeValide,
+    )) {
+      // Tant que le prestataire n'a pas confirme la reception des especes,
+      // la carte reste dans « En cours » et NE bascule PAS dans l'historique replie.
+      return 'active';
+    }
+    if (t == 'Terminee' || t.toLowerCase().contains('termin')) {
       return 'completed';
+    }
     if (t == 'DEMANDE_ENVOYEE') return 'pending';
     if (t == 'DEVIS_EN_COURS' || t == 'VISITE_DIAGNOSTIC') return 'devis_pending';
     if (t == 'DEVIS_ENVOYE') return 'devis_sent';
@@ -1838,10 +1865,11 @@ class _RequestsScreenState extends State<RequestsScreen> {
                 ),
               ),
           ],
-          // Handshake espèces : le client a confirmé la prestation mais n'a pas
-          // encore déclaré avoir remis l'argent → le presta patiente.
-          if (it.status == 'completed' &&
+          // Handshake especes : le client a confirme la prestation mais n'a pas
+          // encore declare avoir remis l'argent -> la carte reste active.
+          if ((it.apiStatus == 'Terminee' || it.apiStatus == 'DONE') &&
               it.paymentType == 'ESPECES' &&
+              !it.soldeValide &&
               it.cashFlowStatus != 'pending_prestataire' &&
               it.cashFlowStatus != 'validated') ...[
             const SizedBox(height: 10),
@@ -1851,27 +1879,34 @@ class _RequestsScreenState extends State<RequestsScreen> {
               decoration: BoxDecoration(
                 color: BabifixDesign.warning.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                ),
               ),
               child: const Row(
                 children: [
-                  Icon(Icons.hourglass_top_rounded, size: 16, color: Color(0xFFF59E0B)),
+                  Icon(Icons.hourglass_top_rounded, size: 16, color: Color(0xFFD97706)),
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'En attente : le client doit confirmer qu\'il a remis l\'argent. Vous confirmerez la réception juste après.',
-                      style: TextStyle(fontSize: 12.5, color: Color(0xFFB45309), fontWeight: FontWeight.w600),
+                      'Paiement especes en attente : le client doit confirmer la remise de l\'argent. Vous pourrez ensuite glisser pour confirmer la reception.',
+                      style: TextStyle(fontSize: 12.5, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
               ),
             ),
           ],
-          if (it.status == 'completed' && _canConfirmCash(it)) ...[
+          if (_canConfirmCash(it)) ...[
             const SizedBox(height: 10),
             SizedBox(
+              width: double.infinity,
               child: BabifixSlideToConfirm(
-                label: 'Glissez → j\'ai reçu les espèces',
-                color: const Color(0xFF22C55E),
+                key: ValueKey('pro_cash_slide_${it.reference}'),
+                label: 'Glisser : j\'ai recu les especes',
+                confirmingLabel: 'Validation en cours...',
+                confirmedLabel: 'Paiement confirme',
+                color: const Color(0xFF059669),
                 icon: Icons.payments_rounded,
                 onConfirmed: () => _confirmCashPayment(it),
               ),
@@ -1982,7 +2017,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
   /// Signature compacte de la liste → détecte si quelque chose a VRAIMENT
   /// changé (évite de reconstruire l'UI inutilement lors d'un refresh silencieux).
   String _sig(List<_RequestItem> list) => list
-      .map((e) => '${e.reference}|${e.apiStatus}|${e.cashFlowStatus}|${e.clientRated}')
+      .map((e) =>
+          '${e.reference}|${e.apiStatus}|${e.cashFlowStatus}|${e.soldeValide}|${e.clientRated}')
       .join(';');
 
   Future<void> _loadRequests({bool silent = false}) async {
@@ -2021,10 +2057,16 @@ class _RequestsScreenState extends State<RequestsScreen> {
         debugPrint('📥 ITEMS COUNT: ${itemsList.length}');
         final remote = itemsList.map((e) {
           final raw = '${e['status']}';
-          final bucket = _RequestsScreenState._bucketFromApi(raw);
           final pay = '${e['payment_type'] ?? ''}';
           final mmOp = '${e['mobile_money_operator'] ?? ''}';
           final cash = '${e['cash_flow_status'] ?? ''}';
+          final soldeValide = e['solde_valide'] == true;
+          final bucket = _RequestsScreenState._bucketFromApi(
+            raw,
+            paymentType: pay,
+            cashFlowStatus: cash,
+            soldeValide: soldeValide,
+          );
           final photos = (e['client_photos'] as List<dynamic>? ?? [])
               .map((p) => '$p'.trim())
               .where((p) => p.isNotEmpty)
@@ -2061,6 +2103,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
             mobileMoneyOperator: mmOp,
             cashFlowStatus: cash,
             acompteValide: e['acompte_valide'] == true,
+            soldeValide: soldeValide,
             scheduledDate: '${e['scheduled_date'] ?? ''}',
             clientRated: e['client_rated'] == true,
             clientMessage: '${e['client_message'] ?? ''}',
@@ -2105,7 +2148,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
                 it.apiStatus == 'DEVIS_EN_COURS' ||
                 it.apiStatus == 'DEVIS_ACCEPTE' ||
                 it.apiStatus == 'Confirmee' ||
-                it.apiStatus == 'Litige')
+                it.apiStatus == 'Litige' ||
+                _canConfirmCash(it))
             .length;
         babifixNewRequestsCount.value = pendingActionCount;
         // On ne reconstruit l'UI que si la liste a réellement changé →
@@ -2129,7 +2173,12 @@ class _RequestsScreenState extends State<RequestsScreen> {
 
   void _applyStatusFromApi(_RequestItem item, String newApiStatus) {
     item.apiStatus = newApiStatus;
-    item.status = _RequestsScreenState._bucketFromApi(newApiStatus);
+    item.status = _RequestsScreenState._bucketFromApi(
+      newApiStatus,
+      paymentType: item.paymentType,
+      cashFlowStatus: item.cashFlowStatus,
+      soldeValide: item.soldeValide,
+    );
   }
 
   // Confirmer la visite directement depuis la carte-liste (même effet que le
@@ -2207,16 +2256,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
       }
       return;
     }
-    if (authToken == null) return;
     try {
-      final res = await http.post(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests/${item.reference}/decision',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $authToken',
-        },
+      final res = await babifixAuthPost(
+        '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/decision',
         body: jsonEncode({'decision': decision}),
       );
       if (res.statusCode == 200 && mounted) {
@@ -2305,16 +2347,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
   }
 
   Future<void> _demarrerIntervention(_RequestItem item) async {
-    if (authToken == null) return;
     try {
-      final res = await http.post(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests/${item.reference}/demarrer',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $authToken',
-        },
+      final res = await babifixAuthPost(
+        '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/demarrer',
         body: '{}',
       );
       if (res.statusCode == 200 && mounted) {
@@ -2378,16 +2413,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
   }
 
   Future<void> _terminerIntervention(_RequestItem item) async {
-    if (authToken == null) return;
     try {
-      final res = await http.post(
-        Uri.parse(
-          '${babifixApiBaseUrl()}/api/prestataire/requests/${item.reference}/terminer',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $authToken',
-        },
+      final res = await babifixAuthPost(
+        '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/terminer',
         body: '{}',
       );
       if (res.statusCode == 200 && mounted) {
@@ -2426,13 +2454,24 @@ class _RequestsScreenState extends State<RequestsScreen> {
       if (res.statusCode == 200) {
         if (mounted) {
           final body = jsonDecode(res.body) as Map<String, dynamic>;
-          final cfs = '${body['cash_flow_status'] ?? 'pending_admin'}';
-          setState(() => item.cashFlowStatus = cfs);
+          final cfs = '${body['cash_flow_status'] ?? 'validated'}';
+          setState(() {
+            item.cashFlowStatus = cfs;
+            item.soldeValide = cfs == 'validated';
+            item.status = _RequestsScreenState._bucketFromApi(
+              item.apiStatus,
+              paymentType: item.paymentType,
+              cashFlowStatus: cfs,
+              soldeValide: item.soldeValide,
+            );
+          });
           showBabifixToast(
             context,
             type: BabifixToastType.success,
-            message: 'Especes confirmees : paiement valide.',
+            message: 'Especes confirmees : paiement valide et mission cloturee.',
           );
+          babifixReservationsTick.value++;
+          unawaited(_loadRequests(silent: true));
         }
         return true;
       }
@@ -2535,9 +2574,12 @@ class _RequestItem {
   /// Motif fourni par le client s'il a refusé le devis précédent.
   final String devisRefusMotif;
 
-  /// Acompte versé par le client ? Tant que c'est faux, le bouton
-  /// « Démarrer la prestation » reste grisé.
+  /// Acompte verse par le client ? Tant que c'est faux, le bouton
+  /// « Demarrer la prestation » reste grise.
   final bool acompteValide;
+
+  /// Solde / paiement especes integralement valide ?
+  bool soldeValide;
 
   /// Date prévue (ISO yyyy-mm-dd) choisie par le client au créneau. Vide si le
   /// client n'a pas choisi de date → la prestation est pour « aujourd'hui ».
@@ -2580,6 +2622,7 @@ class _RequestItem {
     this.mobileMoneyOperator = '',
     this.cashFlowStatus = '',
     this.acompteValide = false,
+    this.soldeValide = false,
     this.scheduledDate = '',
     this.clientRated = false,
     this.clientMessage = '',

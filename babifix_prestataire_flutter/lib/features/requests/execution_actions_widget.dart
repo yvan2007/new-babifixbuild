@@ -327,11 +327,13 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: Center(
                 child: Text(
-                  s == 'Terminee'
+                  s == 'En attente client'
                       ? 'En attente de confirmation du client.'
-                      : s == 'Confirmee'
-                          ? 'Travaux confirmés ✓'
-                          : 'Étape : $s',
+                      : s == 'Terminee'
+                          ? 'Prestation terminee'
+                          : s == 'Confirmee'
+                              ? 'Travaux confirmes'
+                              : 'Etape : $s',
                   style: const TextStyle(color: Color(0xFF94A3B8)),
                 ),
               ),

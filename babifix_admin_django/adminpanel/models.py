@@ -2052,12 +2052,13 @@ class Devis(models.Model):
                 pass
 
         if self.pk:
+            from decimal import ROUND_HALF_UP
             self.sous_total = sum((ligne.total for ligne in self.lignes.all()), Decimal("0"))
             _remise = max(Decimal("0"), min(Decimal(str(self.remise or 0)), Decimal(str(self.sous_total or 0))))
             self.total_ttc = max(Decimal("0"), Decimal(str(self.sous_total or 0)) - _remise)
-            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("0.01"))
-            # Façon B : le client paie le prix annoncé ; la commission est déduite
-            # de la part du prestataire (jamais ajoutée au client).
+            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            # Facon B : le client paie le prix annonce ; la commission est deduite
+            # de la part du prestataire (jamais ajoutee au client).
             self.net_prestataire = max(Decimal("0"), self.total_ttc - self.commission_montant)
 
         super().save(*args, **kwargs)
@@ -2065,12 +2066,13 @@ class Devis(models.Model):
         if not self.pk:
             self.pk = self.id
         if self.lignes.exists():
+            from decimal import ROUND_HALF_UP
             self.sous_total = sum((ligne.total for ligne in self.lignes.all()), Decimal("0"))
             _remise = max(Decimal("0"), min(Decimal(str(self.remise or 0)), Decimal(str(self.sous_total or 0))))
             self.total_ttc = max(Decimal("0"), Decimal(str(self.sous_total or 0)) - _remise)
-            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("0.01"))
-            # Façon B : le client paie le prix annoncé ; la commission est déduite
-            # de la part du prestataire (jamais ajoutée au client).
+            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            # Facon B : le client paie le prix annonce ; la commission est deduite
+            # de la part du prestataire (jamais ajoutee au client).
             self.net_prestataire = max(Decimal("0"), self.total_ttc - self.commission_montant)
             super().save(
                 update_fields=["sous_total", "commission_montant", "total_ttc", "net_prestataire"]

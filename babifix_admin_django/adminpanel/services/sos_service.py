@@ -168,11 +168,30 @@ def find_sector_sos_providers(
     cfg = PlatformConfig.get_solo()
     max_km = float(radius_km or getattr(cfg, "sos_radius_km", 7) or 7)
 
-    qs = Provider.objects.filter(
-        statut=Provider.Status.VALID,
-        disponible=True,
-        is_deleted=False,
-    ).select_related("category", "user")
+    qs = (
+        Provider.objects.filter(
+            statut=Provider.Status.VALID,
+            disponible=True,
+            is_deleted=False,
+        )
+        .select_related("category", "user")
+        .defer(
+            "cni_url",
+            "cni_recto_url",
+            "cni_verso_url",
+            "selfie_url",
+            "video_intro_url",
+            "auto_check_result",
+            "before_photos",
+            "after_photos",
+            "refusal_reason",
+            "portfolio_photos",
+            "kyc_cni_recto_url",
+            "kyc_cni_verso_url",
+            "kyc_selfie_url",
+            "kyc_image_hashes",
+        )
+    )
 
     cat = category or resolve_sos_category(title=getattr(reservation, "title", ""))
     if cat is not None:

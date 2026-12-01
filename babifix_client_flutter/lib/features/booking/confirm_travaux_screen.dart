@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '../../babifix_api_config.dart';
 import '../../user_store.dart';
 import '../../shared/error_utils.dart';
@@ -46,14 +45,10 @@ class _ConfirmTravauxScreenState extends State<ConfirmTravauxScreen> {
     }
 
     try {
-      final uri = Uri.parse(
-        '${babifixApiBaseUrl()}/api/client/reservations/${widget.reservationReference}/detail',
+      final resp = await BabifixUserStore.authGet(
+        '/api/client/reservations/${Uri.encodeComponent(widget.reservationReference)}/detail',
       );
-      final resp = await http.get(
-        uri,
-        headers: {'Authorization': 'Bearer $token'},
-      );
-
+      if (!mounted) return;
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
         setState(() {
@@ -67,6 +62,7 @@ class _ConfirmTravauxScreenState extends State<ConfirmTravauxScreen> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _loading = false;
         _error = userFriendlyError(e);
@@ -78,16 +74,23 @@ class _ConfirmTravauxScreenState extends State<ConfirmTravauxScreen> {
     if (_confirming) return;
     setState(() => _confirming = true);
 
-    final token = await BabifixUserStore.getApiToken();
-    if (token == null) return;
+    final token = await BabifixUserStore.ensureValidApiToken();
+    if (token == null) {
+      if (mounted) {
+        setState(() => _confirming = false);
+        showBabifixToast(
+          context,
+          type: BabifixToastType.error,
+          message: 'Connectez-vous pour confirmer la fin des travaux.',
+        );
+      }
+      return;
+    }
 
     try {
-      final uri = Uri.parse(
-        '${babifixApiBaseUrl()}/api/client/reservations/${widget.reservationReference}/confirmer-travaux',
-      );
-      final resp = await http.post(
-        uri,
-        headers: {'Authorization': 'Bearer $token'},
+      final resp = await BabifixUserStore.authPost(
+        '/api/client/demandes/${Uri.encodeComponent(widget.reservationReference)}/confirmer-travaux',
+        body: '{}',
       );
 
       if (resp.statusCode == 200) {
