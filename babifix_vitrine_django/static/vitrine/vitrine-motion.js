@@ -89,7 +89,7 @@
 
     var pinWrap = section.querySelector('.villa-3d-pin');
     var frameBase = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
-    var frameVer = canvas.getAttribute('data-frame-ver') || '20261202e';
+    var frameVer = canvas.getAttribute('data-frame-ver') || '20261202f';
     var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '192', 10);
     if (!totalFrames || totalFrames < 1) totalFrames = 192;
 
