@@ -272,9 +272,8 @@ class VitrineSecurityAndUiTests(TestCase):
             static_root / "subpages.css",
             static_root / "media" / "abidjan-skyline.jpg",
             static_root / "media" / "villa-serenite.jpg",
-            static_root / "media" / "jardin-villa.jpg",
-            static_root / "media" / "villa-salon-clim.jpg",
-            static_root / "media" / "villa-cuisine-eau.jpg",
+            static_root / "media" / "villa_frames" / "f_001.webp",
+            static_root / "media" / "villa_frames" / "f_192.webp",
         ]
         for fpath in required_files:
             self.assertTrue(fpath.exists() and fpath.stat().st_size > 0, f"Fichier manquant ou vide: {fpath}")
@@ -304,6 +303,7 @@ class VitrineSecurityAndUiTests(TestCase):
                 self.assertIn("hero-bg-layer", html)
                 self.assertNotIn("<video", html)
                 self.assertIn('id="immersion-villa"', html)
+                self.assertIn('id="villaCinemaCanvas"', html)
                 self.assertIn('class="ci-hit"', html)
             if route == "/telecharger-app-client":
                 self.assertIn('id="dlDuoStage"', html)

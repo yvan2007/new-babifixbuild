@@ -81,191 +81,261 @@
      ========================================================================== */
   function initVillaWalkthrough(gsap, ScrollTrigger) {
     var section = document.getElementById('immersion-villa');
-    if (!section) return;
+    var canvas = document.getElementById('villaCinemaCanvas');
+    if (!section || !canvas) return;
+
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
     var pinWrap = section.querySelector('.villa-3d-pin');
-    var camera = section.querySelector('.villa-3d-camera');
-    var portal = section.querySelector('.villa-portal-gate');
-    var rooms = Array.prototype.slice.call(section.querySelectorAll('.villa-room'));
     var navBtns = Array.prototype.slice.call(section.querySelectorAll('.villa-step-btn'));
     var progFill = section.querySelector('.villa-prog-fill');
-    var tunnelGrid = section.querySelector('.villa-tunnel-lines');
+    var badgeEl = document.getElementById('villaChapterBadge');
+    var subTitleEl = document.getElementById('villaSubtitleTitle');
+    var subTextEl = document.getElementById('villaSubtitleText');
+    var cueEl = document.getElementById('villaFrameCue');
+    var playBtn = document.getElementById('villaPlayToggle');
+    var playLabel = document.getElementById('villaPlayLabel');
 
-    if (!rooms.length || !pinWrap || !camera) return;
+    var frameBase = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
+    var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '192', 10);
+    if (!totalFrames || totalFrames < 1) totalFrames = 192;
 
-    /* Sur mobile / tablette tactile ou reduced-motion : mode galerie 3D tactile sans blocage scroll */
-    if (reduced || !ScrollTrigger || window.innerWidth <= 900) {
-      section.classList.add('villa-mobile-deck');
-      rooms.forEach(function (rm, i) {
-        rm.classList.toggle('is-active', i === 0);
-      });
-      navBtns.forEach(function (btn, idx) {
-        btn.addEventListener('click', function () {
-          rooms.forEach(function (rm, j) { rm.classList.toggle('is-active', j === idx); });
-          navBtns.forEach(function (b, j) {
-            b.classList.toggle('active', j === idx);
-            b.setAttribute('aria-selected', j === idx ? 'true' : 'false');
-          });
-          if (progFill) progFill.style.width = (((idx + 1) / rooms.length) * 100) + '%';
-          if (rooms[idx] && window.innerWidth <= 900) {
-            rooms[idx].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-          }
-        });
-      });
-      return;
+    var chapters = [
+      {
+        start: 1,
+        end: 36,
+        focus: 14,
+        badge: '01 / 05 · PARVIS & ACCUEIL',
+        title: 'Arrivée devant la Résidence KOUAKOU',
+        text: 'Véhicules protégés et accueil sécurisé avant l\'ouverture du portail.'
+      },
+      {
+        start: 37,
+        end: 64,
+        focus: 48,
+        badge: '02 / 05 · ENTRÉE SUR MESURE',
+        title: 'La porte principale s\'ouvre pour votre équipe',
+        text: 'Accès contrôlé et intervention d\'artisans vérifiés CNI.'
+      },
+      {
+        start: 65,
+        end: 112,
+        focus: 88,
+        badge: '03 / 05 · GRAND SALON CLIM',
+        title: 'Technicien frigoriste en intervention',
+        text: 'Diagnostic et entretien du split mural sous séquestre BABIFIX.'
+      },
+      {
+        start: 113,
+        end: 145,
+        focus: 130,
+        badge: '04 / 05 · CUISINE & EAU',
+        title: 'Précision autour de l\'îlot marbre',
+        text: 'Vérification robinetterie et réseau d\'eau sans aucune dégradation.'
+      },
+      {
+        start: 146,
+        end: 192,
+        focus: 180,
+        badge: '05 / 05 · BAIE & PISCINE',
+        title: 'Baie coulissante ouverte sur la piscine',
+        text: 'Terrasse entretenue et fin de chantier validée par code OTP.'
+      }
+    ];
+
+    var images = new Array(totalFrames + 1);
+    var loaded = new Array(totalFrames + 1);
+    var currentFrame = 1;
+    var activeChapterIdx = -1;
+    var isPlaying = false;
+    var playRaf = null;
+    var lastPlayTs = 0;
+    var st = null;
+
+    function pad3(n) {
+      if (n < 10) return '00' + n;
+      if (n < 100) return '0' + n;
+      return String(n);
     }
 
-    section.classList.add('villa-desktop-3d');
-
-    /* Regard 5D souris dans la camera architecturale */
-    if (finePointer) {
-      var camRX = gsap.quickTo(camera, 'rotationX', { duration: 0.55, ease: 'power3.out' });
-      var camRY = gsap.quickTo(camera, 'rotationY', { duration: 0.55, ease: 'power3.out' });
-      var camX = gsap.quickTo(camera, 'x', { duration: 0.65, ease: 'power3.out' });
-      var camY = gsap.quickTo(camera, 'y', { duration: 0.65, ease: 'power3.out' });
-
-      pinWrap.addEventListener('mousemove', function (e) {
-        var r = pinWrap.getBoundingClientRect();
-        var nx = ((e.clientX - r.left) / r.width) - 0.5;
-        var ny = ((e.clientY - r.top) / r.height) - 0.5;
-        camRY(nx * 8.5);
-        camRX(-ny * 6.5);
-        camX(-nx * 18);
-        camY(-ny * 12);
-      }, { passive: true });
-
-      pinWrap.addEventListener('mouseleave', function () {
-        camRY(0);
-        camRX(0);
-        camX(0);
-        camY(0);
-      });
+    function frameUrl(idx) {
+      return frameBase + 'f_' + pad3(idx) + '.webp';
     }
 
-    /* Calcul deterministe de la position Z de chaque piece en fonction du scroll [0..1] */
-    var totalRooms = rooms.length;
-    var activeIndex = -1;
+    function drawCoverImage(img) {
+      var cw = canvas.width;
+      var ch = canvas.height;
+      var iw = img.naturalWidth || cw;
+      var ih = img.naturalHeight || ch;
+      var scale = Math.max(cw / iw, ch / ih);
+      var dw = iw * scale;
+      var dh = ih * scale;
+      var dx = (cw - dw) * 0.5;
+      var dy = (ch - dh) * 0.5;
+      ctx.drawImage(img, dx, dy, dw, dh);
+    }
 
-    function renderDepth(p) {
+    function findNearestLoaded(target) {
+      if (loaded[target] && images[target]) return images[target];
+      for (var d = 1; d < totalFrames; d++) {
+        var lo = target - d;
+        if (lo >= 1 && loaded[lo] && images[lo]) return images[lo];
+        var hi = target + d;
+        if (hi <= totalFrames && loaded[hi] && images[hi]) return images[hi];
+      }
+      return null;
+    }
+
+    function updateHud(frameIdx) {
+      var pct = ((frameIdx - 1) / Math.max(1, totalFrames - 1)) * 100;
       if (progFill) {
-        progFill.style.width = Math.max(4, Math.min(100, p * 100)).toFixed(1) + '%';
+        progFill.style.width = Math.max(2, Math.min(100, pct)).toFixed(1) + '%';
+      }
+      if (cueEl) {
+        cueEl.textContent = 'Scrollez pour piloter la caméra · ' + pad3(frameIdx) + ' / ' + totalFrames;
       }
 
-      /* Avancee optique dans le tunnel architectural */
-      if (tunnelGrid) {
-        var shiftZ = (p * 520) % 130;
-        tunnelGrid.style.transform = 'translate3d(0, 0, ' + shiftZ.toFixed(1) + 'px)';
-      }
-
-      /* Phase d'ouverture du Portail Logo 3D (0.00 -> 0.19) */
-      if (portal) {
-        if (p < 0.19) {
-          var gp = p / 0.19;
-          var pScale = 1 + gp * 2.8;
-          var pZ = gp * 680;
-          var pOp = gp < 0.58 ? 1 : (1 - (gp - 0.58) / 0.42);
-          portal.style.opacity = Math.max(0, pOp).toFixed(3);
-          portal.style.transform = 'translate3d(0, 0, ' + pZ.toFixed(1) + 'px) scale(' + pScale.toFixed(3) + ')';
-          portal.style.pointerEvents = gp > 0.35 ? 'none' : 'auto';
-        } else {
-          portal.style.opacity = '0';
-          portal.style.pointerEvents = 'none';
-          portal.style.transform = 'translate3d(0, 0, 720px) scale(3.8)';
+      var chIdx = 0;
+      for (var i = 0; i < chapters.length; i++) {
+        if (frameIdx >= chapters[i].start && frameIdx <= chapters[i].end) {
+          chIdx = i;
+          break;
         }
       }
 
-      /* Progression Z à travers les 4 pieces (0.07 -> 1.00) */
-      var rp = Math.max(0, (p - 0.07) / 0.93);
-      /* roomCursor va de 0 (Jardin) a 3 (Salon Serenite) */
-      var roomCursor = rp * (totalRooms - 1);
-      var nearestIdx = Math.max(0, Math.min(totalRooms - 1, Math.round(roomCursor)));
-
-      if (nearestIdx !== activeIndex) {
-        activeIndex = nearestIdx;
-        navBtns.forEach(function (b, idx) {
-          var on = idx === activeIndex;
-          b.classList.toggle('active', on);
-          b.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (chIdx !== activeChapterIdx) {
+        activeChapterIdx = chIdx;
+        var ch = chapters[chIdx];
+        if (badgeEl) badgeEl.innerHTML = '<i></i>' + ch.badge;
+        if (subTitleEl) subTitleEl.textContent = ch.title;
+        if (subTextEl) subTextEl.textContent = ch.text;
+        navBtns.forEach(function (btn, idx) {
+          var on = idx === chIdx;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
         });
       }
+    }
 
-      rooms.forEach(function (room, i) {
-        /* delta = distance par rapport a la camera :
-           delta > 0 : la piece est encore devant au loin (z negatif)
-           delta = 0 : nous sommes au coeur de la piece (z = 0, netteté 100%)
-           delta < 0 : nous avons traverse la piece, elle passe autour de nous (z positif) */
-        var delta = i - roomCursor;
-        var zPos = -delta * 860;
-        var yPos = delta * 22;
-        var opacity = 0;
-        var scale = 1;
+    function renderFrame(frameIdx) {
+      var clamped = Math.max(1, Math.min(totalFrames, Math.round(frameIdx)));
+      currentFrame = clamped;
+      var img = findNearestLoaded(clamped);
+      if (img) {
+        drawCoverImage(img);
+      }
+      updateHud(clamped);
+    }
 
-        if (delta > 1.35 || delta < -0.95) {
-          opacity = 0;
-          room.style.visibility = 'hidden';
-          room.style.pointerEvents = 'none';
-          return;
+    /* Prechargement progressif : keyframes (pas de 6) en priorite, puis reste par vagues */
+    var queue = [];
+    for (var k = 1; k <= totalFrames; k += 6) {
+      queue.push(k);
+    }
+    if (queue[queue.length - 1] !== totalFrames) queue.push(totalFrames);
+    for (var m = 1; m <= totalFrames; m++) {
+      if ((m - 1) % 6 !== 0 && m !== totalFrames) queue.push(m);
+    }
+
+    var cursor = 0;
+    var inflight = 0;
+    var MAX_CONCURRENT = 6;
+
+    function pumpQueue() {
+      while (inflight < MAX_CONCURRENT && cursor < queue.length) {
+        (function (idx) {
+          inflight++;
+          var im = new Image();
+          im.decoding = 'async';
+          im.onload = function () {
+            images[idx] = im;
+            loaded[idx] = true;
+            inflight--;
+            if (idx === currentFrame || (idx === 1 && currentFrame === 1) || Math.abs(idx - currentFrame) <= 3) {
+              renderFrame(currentFrame);
+            }
+            pumpQueue();
+          };
+          im.onerror = function () {
+            inflight--;
+            pumpQueue();
+          };
+          im.src = frameUrl(idx);
+        })(queue[cursor++]);
+      }
+    }
+    pumpQueue();
+
+    function stopAutoPlay() {
+      isPlaying = false;
+      if (playRaf) {
+        cancelAnimationFrame(playRaf);
+        playRaf = null;
+      }
+      if (playBtn) playBtn.setAttribute('aria-pressed', 'false');
+      if (playLabel) playLabel.textContent = 'Aperçu auto';
+    }
+
+    function startAutoPlay() {
+      if (isPlaying) {
+        stopAutoPlay();
+        return;
+      }
+      isPlaying = true;
+      lastPlayTs = 0;
+      if (playBtn) playBtn.setAttribute('aria-pressed', 'true');
+      if (playLabel) playLabel.textContent = 'Pause';
+
+      function step(ts) {
+        if (!isPlaying) return;
+        if (!lastPlayTs) lastPlayTs = ts;
+        if (ts - lastPlayTs >= 42) {
+          lastPlayTs = ts;
+          var next = currentFrame >= totalFrames ? 1 : currentFrame + 1;
+          renderFrame(next);
         }
+        playRaf = requestAnimationFrame(step);
+      }
+      playRaf = requestAnimationFrame(step);
+    }
 
-        room.style.visibility = 'visible';
+    if (playBtn) {
+      playBtn.addEventListener('click', startAutoPlay);
+    }
 
-        if (delta >= 0) {
-          /* Approche depuis le fond */
-          opacity = Math.max(0, 1 - Math.pow(delta / 1.25, 1.35));
-          scale = 1 - delta * 0.08;
-        } else {
-          /* Traversee vers l'avant (sauf derniere piece qui reste ancree en fin de course) */
-          if (i === totalRooms - 1) {
-            zPos = 0;
-            yPos = 0;
-            opacity = 1;
-            scale = 1;
-          } else {
-            var pass = Math.abs(delta);
-            opacity = Math.max(0, 1 - (pass / 0.82));
-            scale = 1 + pass * 0.22;
-          }
+    if (!reduced && ScrollTrigger && pinWrap && window.innerWidth > 900) {
+      st = ScrollTrigger.create({
+        trigger: section,
+        pin: pinWrap,
+        start: 'top top',
+        end: '+=2700',
+        scrub: 0.45,
+        anticipatePin: 1,
+        onUpdate: function (self) {
+          if (isPlaying) stopAutoPlay();
+          var targetFrame = 1 + Math.round(self.progress * (totalFrames - 1));
+          renderFrame(targetFrame);
         }
-
-        room.style.opacity = opacity.toFixed(3);
-        room.style.transform = 'translate3d(0, ' + yPos.toFixed(1) + 'px, ' + zPos.toFixed(1) + 'px) scale(' + scale.toFixed(3) + ')';
-        room.style.pointerEvents = Math.abs(delta) < 0.38 ? 'auto' : 'none';
-        room.classList.toggle('is-focused', Math.abs(delta) < 0.42);
       });
     }
 
-    var st = ScrollTrigger.create({
-      trigger: section,
-      pin: pinWrap,
-      start: 'top top',
-      end: '+=2700',
-      scrub: 0.75,
-      anticipatePin: 1,
-      onUpdate: function (self) {
-        renderDepth(self.progress);
-      }
-    });
+    renderFrame(1);
 
-    renderDepth(0);
-
-    /* Clic sur un bouton d'etape 01..04 -> deplacement fluide de la camera vers la piece */
     navBtns.forEach(function (btn, idx) {
       btn.addEventListener('click', function () {
-        var targetRoomP = totalRooms > 1 ? (idx / (totalRooms - 1)) : 0;
-        var targetGlobalP = idx === 0 ? 0.14 : (0.07 + targetRoomP * 0.91);
-        var targetScrollY = st.start + (st.end - st.start) * targetGlobalP;
-        window.scrollTo({ top: targetScrollY, behavior: 'smooth' });
+        var ch = chapters[idx];
+        if (!ch) return;
+        stopAutoPlay();
+        if (st) {
+          var p = (ch.focus - 1) / Math.max(1, totalFrames - 1);
+          var targetScrollY = st.start + (st.end - st.start) * p;
+          window.scrollTo({ top: targetScrollY, behavior: 'smooth' });
+        } else {
+          renderFrame(ch.focus);
+        }
       });
     });
-
-    /* Bouton "Entrer dans la villa" sur le portail */
-    var enterBtn = section.querySelector('[data-villa-enter]');
-    if (enterBtn) {
-      enterBtn.addEventListener('click', function () {
-        var targetScrollY = st.start + (st.end - st.start) * 0.16;
-        window.scrollTo({ top: targetScrollY, behavior: 'smooth' });
-      });
-    }
   }
 
   /* Initialisation globale GSAP + ScrollTrigger */

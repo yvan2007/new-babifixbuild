@@ -220,118 +220,53 @@
   </div>
 </div>
 
-<!-- ============================== SCENE 2B : IMMERSION 3D / 5D VILLA BABIFIX ============================== -->
-<section class="villa-3d-section" id="immersion-villa" aria-label="Visite immersive 3D d'une villa prise en charge par BABIFIX">
+<!-- ============================== SCENE 2B : IMMERSION CINEMA 3D RESIDENCE KOUAKOU ============================== -->
+<section class="villa-3d-section" id="immersion-villa" aria-label="Visite cinématique 3D de la Résidence KOUAKOU prise en charge par BABIFIX">
   <div class="villa-3d-pin">
     <div class="villa-top-bar">
       <div class="villa-kicker-pill">
         <span class="lc-dot" aria-hidden="true"></span>
-        <span>VISITE IMMERSIVE 3D · DU JARDIN AU SALON</span>
+        <span>VISITE CINÉMA 3D · RÉSIDENCE KOUAKOU</span>
       </div>
-      <div class="villa-step-nav" role="tablist" aria-label="Étapes de la visite de la villa">
-        <button type="button" class="villa-step-btn active" role="tab" aria-selected="true" data-room-step="0">01 · Jardin</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="1">02 · Salon &amp; Clim</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="2">03 · Cuisine &amp; Eau</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="3">04 · Réception OTP</button>
+      <div class="villa-step-nav" role="tablist" aria-label="Chapitres de la visite de la Résidence KOUAKOU">
+        <button type="button" class="villa-step-btn active" role="tab" aria-selected="true" data-room-step="0">01 · Parvis &amp; KOUAKOU</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="1">02 · Entrée</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="2">03 · Salon Clim</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="3">04 · Cuisine</button>
+        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="4">05 · Piscine</button>
       </div>
     </div>
 
-    <div class="villa-3d-viewport">
-      <div class="villa-3d-camera">
-        <div class="villa-tunnel-lines" aria-hidden="true"></div>
+    <div class="villa-cinema-stage">
+      <div class="villa-cinema-frame">
+        <canvas
+          id="villaCinemaCanvas"
+          width="1280"
+          height="720"
+          data-frame-base="{% static 'vitrine/media/villa_frames/' %}"
+          data-frame-count="192"
+          aria-label="Séquence 3D interactive de la Résidence KOUAKOU"
+        ></canvas>
+        <div class="villa-cinema-vignette" aria-hidden="true"></div>
 
-        <!-- Portail d'entree 3D Logo BABIFIX -->
-        <div class="villa-portal-gate">
-          <div class="villa-portal-rings">
-            <div class="villa-portal-ring" aria-hidden="true"></div>
-            <div class="villa-portal-ring r2" aria-hidden="true"></div>
-            <img class="villa-portal-logo" src="{% static 'vitrine/assets/babifix-logo.png' %}" alt="Portail BABIFIX 3D">
-          </div>
-          <h2 class="villa-portal-title">Entrez dans une villa prise en charge par BABIFIX</h2>
-          <p class="villa-portal-sub">Scrollez pour franchir le portail 3D et avancer pièce par pièce, du jardin extérieur jusqu'au salon climatisé, auprès de chaque artisan en action.</p>
-          <button type="button" class="villa-portal-btn" data-villa-enter>
-            <span>Franchir le portail 3D</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+        <div class="villa-cinema-topbar">
+          <span class="villa-hud-tag" id="villaChapterBadge"><i></i>01 / 05 · PARVIS &amp; ACCUEIL</span>
+          <button type="button" class="villa-play-btn" id="villaPlayToggle" aria-pressed="false">
+            <span class="villa-play-icon" aria-hidden="true">&#9654;</span>
+            <span id="villaPlayLabel">Aperçu auto</span>
           </button>
         </div>
 
-        <!-- Piece 01 : Exterieur & Jardin paysager -->
-        <article class="villa-room" data-room-idx="0">
-          <div class="villa-room-frame">
-            <img src="{% static 'vitrine/media/jardin-villa.jpg' %}" alt="Jardin et cour extérieure entretenus par BABIFIX">
-            <div class="villa-room-scrim"></div>
-          </div>
-          <div class="villa-hud-right">
-            <span class="villa-hud-tag"><i></i>EXTÉRIEUR · EN COURS</span>
-            <strong>Konan Y. · Jardinier CNI</strong>
-            <span>Taille des haies, tonte &amp; nettoyage des allées</span>
-          </div>
-          <div class="villa-hud-left">
-            <span class="villa-room-num">Étape 01 / 04 · Jardin &amp; Abords</span>
-            <h3>Dès le portail, la cour retrouve tout son éclat</h3>
-            <p>Votre jardinier paysagiste arrive à l'heure prévue, valide son périmètre sur l'application et entretient pelouse, palmiers et terrasses sans aucun dérangement.</p>
-          </div>
-        </article>
-
-        <!-- Piece 02 : Grand Salon Climatisation & Electricite -->
-        <article class="villa-room" data-room-idx="1">
-          <div class="villa-room-frame">
-            <img src="{% static 'vitrine/media/villa-salon-clim.jpg' %}" alt="Technicien frigoriste réglant la climatisation dans le grand salon" loading="lazy">
-            <div class="villa-room-scrim"></div>
-          </div>
-          <div class="villa-hud-right">
-            <span class="villa-hud-tag"><i></i>SALON · SÉQUESTRE ACTIF</span>
-            <strong>Ibrahim T. · Frigoriste Certifié</strong>
-            <span>Entretien split mural, contrôle gaz &amp; silence</span>
-          </div>
-          <div class="villa-hud-left">
-            <span class="villa-room-num">Étape 02 / 04 · Grand Salon</span>
-            <h3>Fraîcheur maîtrisée et installation protégée</h3>
-            <p>En entrant dans le séjour, le technicien frigoriste révise le split mural sur devis chiffré à l'avance. Votre acompte reste bloqué sous séquestre pendant l'intervention.</p>
-          </div>
-        </article>
-
-        <!-- Piece 03 : Cuisine & Reseau d'eau -->
-        <article class="villa-room" data-room-idx="2">
-          <div class="villa-room-frame">
-            <img src="{% static 'vitrine/media/villa-cuisine-eau.jpg' %}" alt="Maître plombier vérifiant la robinetterie de la cuisine" loading="lazy">
-            <div class="villa-room-scrim"></div>
-          </div>
-          <div class="villa-hud-right">
-            <span class="villa-hud-tag"><i></i>CUISINE · ZÉRO FUITE</span>
-            <strong>Mamadou K. · Maître Plombier</strong>
-            <span>Pose mitigeur, joints haute pression &amp; test débit</span>
-          </div>
-          <div class="villa-hud-left">
-            <span class="villa-room-num">Étape 03 / 04 · Cuisine &amp; Eau</span>
-            <h3>Précision sanitaire sans surprise sur la facture</h3>
-            <p>Dans la cuisine, chaque raccord et test d'étanchéité est vérifié devant vous. Photos et vidéo du diagnostic restent archivées dans votre messagerie sécurisée.</p>
-          </div>
-        </article>
-
-        <!-- Piece 04 : Salon Serenite & Validation OTP -->
-        <article class="villa-room" data-room-idx="3">
-          <div class="villa-room-frame">
-            <img src="{% static 'vitrine/media/villa-serenite.jpg' %}" alt="Propriétaire sereine validant la fin de chantier depuis son salon" loading="lazy">
-            <div class="villa-room-scrim"></div>
-          </div>
-          <div class="villa-hud-right">
-            <span class="villa-hud-tag"><i></i>CHANTIER VALIDÉ · CODE OTP</span>
-            <strong>Paiement libéré instantanément</strong>
-            <span>Wave · Orange Money · MTN MoMo · Wallet Pro</span>
-          </div>
-          <div class="villa-hud-left">
-            <span class="villa-room-num">Étape 04 / 04 · Sérénité Retrouvée</span>
-            <h3>Vous validez par code OTP quand tout est parfait</h3>
-            <p>Une fois chaque pièce inspectée et approuvée, un seul geste dans l'application libère le règlement aux artisans. C'est l'expérience BABIFIX.</p>
-          </div>
-        </article>
+        <div class="villa-cinema-subtitle" id="villaSubtitleBox">
+          <strong id="villaSubtitleTitle">Arrivée devant la Résidence KOUAKOU</strong>
+          <p id="villaSubtitleText">Véhicules protégés et accueil sécurisé avant l'ouverture du portail.</p>
+        </div>
       </div>
     </div>
 
     <div class="villa-bottom-bar">
       <div class="villa-prog-track" aria-hidden="true"><div class="villa-prog-fill"></div></div>
-      <span class="villa-scroll-cue">Scrollez ou bougez le curseur pour explorer en 3D</span>
+      <span class="villa-scroll-cue" id="villaFrameCue">Scrollez pour piloter la caméra · 01 / 192</span>
     </div>
   </div>
 </section>
