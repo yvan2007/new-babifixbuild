@@ -220,54 +220,16 @@
   </div>
 </div>
 
-<!-- ============================== SCENE 2B : IMMERSION CINEMA 3D RESIDENCE KOUAKOU ============================== -->
-<section class="villa-3d-section" id="immersion-villa" aria-label="Visite cinématique 3D de la Résidence KOUAKOU prise en charge par BABIFIX">
+<!-- ============================== SCENE 2B : IMMERSION 3D PURE AU SCROLL (RESIDENCE KOUAKOU) ============================== -->
+<section class="villa-3d-section" id="immersion-villa" aria-label="Visite architecturale 3D de la Résidence KOUAKOU">
   <div class="villa-3d-pin">
-    <div class="villa-top-bar">
-      <div class="villa-kicker-pill">
-        <span class="lc-dot" aria-hidden="true"></span>
-        <span>VISITE CINÉMA 3D · RÉSIDENCE KOUAKOU</span>
-      </div>
-      <div class="villa-step-nav" role="tablist" aria-label="Chapitres de la visite de la Résidence KOUAKOU">
-        <button type="button" class="villa-step-btn active" role="tab" aria-selected="true" data-room-step="0">01 · Parvis &amp; KOUAKOU</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="1">02 · Entrée</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="2">03 · Salon Clim</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="3">04 · Cuisine</button>
-        <button type="button" class="villa-step-btn" role="tab" aria-selected="false" data-room-step="4">05 · Piscine</button>
-      </div>
-    </div>
-
-    <div class="villa-cinema-stage">
-      <div class="villa-cinema-frame">
-        <canvas
-          id="villaCinemaCanvas"
-          width="1280"
-          height="720"
-          data-frame-base="{% static 'vitrine/media/villa_frames/' %}"
-          data-frame-count="192"
-          aria-label="Séquence 3D interactive de la Résidence KOUAKOU"
-        ></canvas>
-        <div class="villa-cinema-vignette" aria-hidden="true"></div>
-
-        <div class="villa-cinema-topbar">
-          <span class="villa-hud-tag" id="villaChapterBadge"><i></i>01 / 05 · PARVIS &amp; ACCUEIL</span>
-          <button type="button" class="villa-play-btn" id="villaPlayToggle" aria-pressed="false">
-            <span class="villa-play-icon" aria-hidden="true">&#9654;</span>
-            <span id="villaPlayLabel">Aperçu auto</span>
-          </button>
-        </div>
-
-        <div class="villa-cinema-subtitle" id="villaSubtitleBox">
-          <strong id="villaSubtitleTitle">Arrivée devant la Résidence KOUAKOU</strong>
-          <p id="villaSubtitleText">Véhicules protégés et accueil sécurisé avant l'ouverture du portail.</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="villa-bottom-bar">
-      <div class="villa-prog-track" aria-hidden="true"><div class="villa-prog-fill"></div></div>
-      <span class="villa-scroll-cue" id="villaFrameCue">Scrollez pour piloter la caméra · 01 / 192</span>
-    </div>
+    <canvas
+      id="villaCinemaCanvas"
+      width="1280"
+      height="720"
+      data-frame-base="{% static 'vitrine/media/villa_frames/' %}"
+      data-frame-count="192"
+    ></canvas>
   </div>
 </section>
 

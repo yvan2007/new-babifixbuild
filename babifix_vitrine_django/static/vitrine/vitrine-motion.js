@@ -88,70 +88,13 @@
     if (!ctx) return;
 
     var pinWrap = section.querySelector('.villa-3d-pin');
-    var navBtns = Array.prototype.slice.call(section.querySelectorAll('.villa-step-btn'));
-    var progFill = section.querySelector('.villa-prog-fill');
-    var badgeEl = document.getElementById('villaChapterBadge');
-    var subTitleEl = document.getElementById('villaSubtitleTitle');
-    var subTextEl = document.getElementById('villaSubtitleText');
-    var cueEl = document.getElementById('villaFrameCue');
-    var playBtn = document.getElementById('villaPlayToggle');
-    var playLabel = document.getElementById('villaPlayLabel');
-
     var frameBase = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
     var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '192', 10);
     if (!totalFrames || totalFrames < 1) totalFrames = 192;
 
-    var chapters = [
-      {
-        start: 1,
-        end: 36,
-        focus: 14,
-        badge: '01 / 05 · PARVIS & ACCUEIL',
-        title: 'Arrivée devant la Résidence KOUAKOU',
-        text: 'Véhicules protégés et accueil sécurisé avant l\'ouverture du portail.'
-      },
-      {
-        start: 37,
-        end: 64,
-        focus: 48,
-        badge: '02 / 05 · ENTRÉE SUR MESURE',
-        title: 'La porte principale s\'ouvre pour votre équipe',
-        text: 'Accès contrôlé et intervention d\'artisans vérifiés CNI.'
-      },
-      {
-        start: 65,
-        end: 112,
-        focus: 88,
-        badge: '03 / 05 · GRAND SALON CLIM',
-        title: 'Technicien frigoriste en intervention',
-        text: 'Diagnostic et entretien du split mural sous séquestre BABIFIX.'
-      },
-      {
-        start: 113,
-        end: 145,
-        focus: 130,
-        badge: '04 / 05 · CUISINE & EAU',
-        title: 'Précision autour de l\'îlot marbre',
-        text: 'Vérification robinetterie et réseau d\'eau sans aucune dégradation.'
-      },
-      {
-        start: 146,
-        end: 192,
-        focus: 180,
-        badge: '05 / 05 · BAIE & PISCINE',
-        title: 'Baie coulissante ouverte sur la piscine',
-        text: 'Terrasse entretenue et fin de chantier validée par code OTP.'
-      }
-    ];
-
     var images = new Array(totalFrames + 1);
     var loaded = new Array(totalFrames + 1);
     var currentFrame = 1;
-    var activeChapterIdx = -1;
-    var isPlaying = false;
-    var playRaf = null;
-    var lastPlayTs = 0;
-    var st = null;
 
     function pad3(n) {
       if (n < 10) return '00' + n;
@@ -187,37 +130,6 @@
       return null;
     }
 
-    function updateHud(frameIdx) {
-      var pct = ((frameIdx - 1) / Math.max(1, totalFrames - 1)) * 100;
-      if (progFill) {
-        progFill.style.width = Math.max(2, Math.min(100, pct)).toFixed(1) + '%';
-      }
-      if (cueEl) {
-        cueEl.textContent = 'Scrollez pour piloter la caméra · ' + pad3(frameIdx) + ' / ' + totalFrames;
-      }
-
-      var chIdx = 0;
-      for (var i = 0; i < chapters.length; i++) {
-        if (frameIdx >= chapters[i].start && frameIdx <= chapters[i].end) {
-          chIdx = i;
-          break;
-        }
-      }
-
-      if (chIdx !== activeChapterIdx) {
-        activeChapterIdx = chIdx;
-        var ch = chapters[chIdx];
-        if (badgeEl) badgeEl.innerHTML = '<i></i>' + ch.badge;
-        if (subTitleEl) subTitleEl.textContent = ch.title;
-        if (subTextEl) subTextEl.textContent = ch.text;
-        navBtns.forEach(function (btn, idx) {
-          var on = idx === chIdx;
-          btn.classList.toggle('active', on);
-          btn.setAttribute('aria-selected', on ? 'true' : 'false');
-        });
-      }
-    }
-
     function renderFrame(frameIdx) {
       var clamped = Math.max(1, Math.min(totalFrames, Math.round(frameIdx)));
       currentFrame = clamped;
@@ -225,7 +137,6 @@
       if (img) {
         drawCoverImage(img);
       }
-      updateHud(clamped);
     }
 
     /* Prechargement progressif : keyframes (pas de 6) en priorite, puis reste par vagues */
@@ -267,53 +178,16 @@
     }
     pumpQueue();
 
-    function stopAutoPlay() {
-      isPlaying = false;
-      if (playRaf) {
-        cancelAnimationFrame(playRaf);
-        playRaf = null;
-      }
-      if (playBtn) playBtn.setAttribute('aria-pressed', 'false');
-      if (playLabel) playLabel.textContent = 'Aperçu auto';
-    }
-
-    function startAutoPlay() {
-      if (isPlaying) {
-        stopAutoPlay();
-        return;
-      }
-      isPlaying = true;
-      lastPlayTs = 0;
-      if (playBtn) playBtn.setAttribute('aria-pressed', 'true');
-      if (playLabel) playLabel.textContent = 'Pause';
-
-      function step(ts) {
-        if (!isPlaying) return;
-        if (!lastPlayTs) lastPlayTs = ts;
-        if (ts - lastPlayTs >= 42) {
-          lastPlayTs = ts;
-          var next = currentFrame >= totalFrames ? 1 : currentFrame + 1;
-          renderFrame(next);
-        }
-        playRaf = requestAnimationFrame(step);
-      }
-      playRaf = requestAnimationFrame(step);
-    }
-
-    if (playBtn) {
-      playBtn.addEventListener('click', startAutoPlay);
-    }
-
-    if (!reduced && ScrollTrigger && pinWrap && window.innerWidth > 900) {
-      st = ScrollTrigger.create({
+    if (!reduced && ScrollTrigger && pinWrap) {
+      var isDesktop = window.innerWidth > 900;
+      ScrollTrigger.create({
         trigger: section,
-        pin: pinWrap,
-        start: 'top top',
-        end: '+=2700',
-        scrub: 0.45,
-        anticipatePin: 1,
+        pin: isDesktop ? pinWrap : false,
+        start: isDesktop ? 'top top' : 'top 85%',
+        end: isDesktop ? '+=2700' : 'bottom 15%',
+        scrub: 0.35,
+        anticipatePin: isDesktop ? 1 : 0,
         onUpdate: function (self) {
-          if (isPlaying) stopAutoPlay();
           var targetFrame = 1 + Math.round(self.progress * (totalFrames - 1));
           renderFrame(targetFrame);
         }
@@ -321,21 +195,6 @@
     }
 
     renderFrame(1);
-
-    navBtns.forEach(function (btn, idx) {
-      btn.addEventListener('click', function () {
-        var ch = chapters[idx];
-        if (!ch) return;
-        stopAutoPlay();
-        if (st) {
-          var p = (ch.focus - 1) / Math.max(1, totalFrames - 1);
-          var targetScrollY = st.start + (st.end - st.start) * p;
-          window.scrollTo({ top: targetScrollY, behavior: 'smooth' });
-        } else {
-          renderFrame(ch.focus);
-        }
-      });
-    });
   }
 
   /* Initialisation globale GSAP + ScrollTrigger */
