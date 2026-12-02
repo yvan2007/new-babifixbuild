@@ -89,6 +89,7 @@
 
     var pinWrap = section.querySelector('.villa-3d-pin');
     var frameBase = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
+    var frameVer = canvas.getAttribute('data-frame-ver') || '20261202c';
     var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '192', 10);
     if (!totalFrames || totalFrames < 1) totalFrames = 192;
 
@@ -103,7 +104,7 @@
     }
 
     function frameUrl(idx) {
-      return frameBase + 'f_' + pad3(idx) + '.webp';
+      return frameBase + 'f_' + pad3(idx) + '.webp?v=' + frameVer;
     }
 
     function drawCoverImage(img) {
@@ -178,23 +179,27 @@
     }
     pumpQueue();
 
-    if (!reduced && ScrollTrigger && pinWrap) {
-      var isDesktop = window.innerWidth > 900;
-      ScrollTrigger.create({
-        trigger: section,
-        pin: isDesktop ? pinWrap : false,
-        start: isDesktop ? 'top top' : 'top 85%',
-        end: isDesktop ? '+=2700' : 'bottom 15%',
-        scrub: 0.35,
-        anticipatePin: isDesktop ? 1 : 0,
-        onUpdate: function (self) {
-          var targetFrame = 1 + Math.round(self.progress * (totalFrames - 1));
-          renderFrame(targetFrame);
-        }
-      });
+    var scrollRaf = 0;
+    function syncFromStickyScroll() {
+      scrollRaf = 0;
+      var rect = section.getBoundingClientRect();
+      var travel = Math.max(1, section.offsetHeight - window.innerHeight);
+      var p = Math.max(0, Math.min(1, -rect.top / travel));
+      var targetFrame = 1 + Math.round(p * (totalFrames - 1));
+      if (targetFrame !== currentFrame) {
+        renderFrame(targetFrame);
+      }
     }
 
+    window.addEventListener('scroll', function () {
+      if (!scrollRaf) {
+        scrollRaf = requestAnimationFrame(syncFromStickyScroll);
+      }
+    }, { passive: true });
+    window.addEventListener('resize', syncFromStickyScroll, { passive: true });
+
     renderFrame(1);
+    syncFromStickyScroll();
   }
 
   /* Initialisation globale GSAP + ScrollTrigger */
