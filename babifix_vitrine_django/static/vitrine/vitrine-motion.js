@@ -88,14 +88,23 @@
     if (!ctx) return;
 
     var pinWrap = section.querySelector('.villa-3d-pin');
-    var frameBase = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
-    var frameVer = canvas.getAttribute('data-frame-ver') || '20261202f';
-    var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '192', 10);
-    if (!totalFrames || totalFrames < 1) totalFrames = 192;
+    var frameBaseMob = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
+    var frameBaseHd = canvas.getAttribute('data-frame-base-hd') || '';
+    var annotationsUrl = canvas.getAttribute('data-annotations-url') || '';
+    var frameVer = canvas.getAttribute('data-frame-ver') || '20261206a';
+    var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '360', 10);
+    if (!totalFrames || totalFrames < 1) totalFrames = 360;
+
+    var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    var slowNet = !!(conn && (conn.saveData || /2g/i.test(conn.effectiveType || '')));
+    var useHdTier = Boolean(frameBaseHd && window.innerWidth >= 920 && !slowNet);
+    var frameBase = useHdTier ? frameBaseHd : frameBaseMob;
 
     var images = new Array(totalFrames + 1);
     var loaded = new Array(totalFrames + 1);
-    var currentFrame = 1;
+    var currentFrameFloat = 1;
+    var lastDrawnExact = 1;
+    var annotLabels = [];
 
     function pad3(n) {
       if (n < 10) return '00' + n;
@@ -107,9 +116,28 @@
       return frameBase + 'f_' + pad3(idx) + '.webp?v=' + frameVer;
     }
 
+    function syncCanvasResolution() {
+      var host = pinWrap || canvas;
+      var rect = host.getBoundingClientRect();
+      var cssW = Math.max(320, Math.round(rect.width || window.innerWidth));
+      var cssH = Math.max(240, Math.round(rect.height || window.innerHeight));
+      var rawDpr = window.devicePixelRatio || 1;
+      var dpr = useHdTier ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 2.0);
+      var maxEdge = useHdTier ? 1920 : 1200;
+      var scaleCap = Math.min(1, maxEdge / Math.max(cssW * dpr, cssH * dpr));
+      var nextW = Math.max(320, Math.round(cssW * dpr * scaleCap));
+      var nextH = Math.max(240, Math.round(cssH * dpr * scaleCap));
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+      }
+      return { cw: nextW, ch: nextH, cssW: cssW, cssH: cssH };
+    }
+
     function drawCoverImage(img) {
-      var cw = canvas.width;
-      var ch = canvas.height;
+      var dims = syncCanvasResolution();
+      var cw = dims.cw;
+      var ch = dims.ch;
       var iw = img.naturalWidth || cw;
       var ih = img.naturalHeight || ch;
       var scale = Math.max(cw / iw, ch / ih);
@@ -118,6 +146,7 @@
       var dx = (cw - dw) * 0.5;
       var dy = (ch - dh) * 0.5;
       ctx.drawImage(img, dx, dy, dw, dh);
+      return { cw: cw, ch: ch, dx: dx, dy: dy, dw: dw, dh: dh };
     }
 
     function findNearestLoaded(target) {
@@ -131,28 +160,190 @@
       return null;
     }
 
-    function renderFrame(frameIdx) {
-      var clamped = Math.max(1, Math.min(totalFrames, Math.round(frameIdx)));
-      currentFrame = clamped;
-      var img = findNearestLoaded(clamped);
-      if (img) {
-        drawCoverImage(img);
-      }
+    function drawRoundRectPath(c, x, y, w, h, r) {
+      var rad = Math.min(r, w * 0.5, h * 0.5);
+      c.beginPath();
+      c.moveTo(x + rad, y);
+      c.lineTo(x + w - rad, y);
+      c.quadraticCurveTo(x + w, y, x + w, y + rad);
+      c.lineTo(x + w, y + h - rad);
+      c.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      c.lineTo(x + rad, y + h);
+      c.quadraticCurveTo(x, y + h, x, y + h - rad);
+      c.lineTo(x, y + rad);
+      c.quadraticCurveTo(x, y, x + rad, y);
+      c.closePath();
     }
 
-    /* Prechargement progressif : keyframes (pas de 6) en priorite, puis reste par vagues */
+    function interpolateTrack(trackMap, frameFloat) {
+      var fLo = Math.max(1, Math.min(totalFrames, Math.floor(frameFloat)));
+      var fHi = Math.max(1, Math.min(totalFrames, Math.ceil(frameFloat)));
+      var a = trackMap[fLo];
+      var b = trackMap[fHi];
+      if (!a && !b) return null;
+      if (a && !b) {
+        var tOnly = frameFloat - fLo;
+        return tOnly > 0.5 ? null : a;
+      }
+      if (!a && b) {
+        var tB = frameFloat - fLo;
+        return tB < 0.5 ? null : b;
+      }
+      if (fLo === fHi) return a;
+      var t = frameFloat - fLo;
+      return [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t
+      ];
+    }
+
+    function drawSpatialAnnotations(metrics, frameFloat) {
+      if (!annotLabels.length || !metrics) return;
+      var cw = metrics.cw;
+      var ch = metrics.ch;
+      var isCompact = cw < 760;
+      var titleSize = Math.round(Math.max(11, Math.min(14, cw * (isCompact ? 0.021 : 0.011))));
+      var subSize = Math.round(Math.max(10, titleSize - 2));
+      var padX = Math.round(titleSize * 0.85);
+      var padY = Math.round(titleSize * 0.52);
+      var lineGap = Math.round(titleSize * 0.35);
+      var pillH = padY * 2 + titleSize + lineGap + subSize;
+      var margin = Math.round(Math.max(10, cw * 0.015));
+
+      ctx.save();
+      ctx.textBaseline = 'top';
+
+      for (var i = 0; i < annotLabels.length; i++) {
+        var item = annotLabels[i];
+        var pt = interpolateTrack(item.byFrame, frameFloat);
+        if (!pt || pt[2] <= 0.02) continue;
+
+        var ax = metrics.dx + pt[0] * metrics.dw;
+        var ay = metrics.dy + pt[1] * metrics.dh;
+        if (ax < -20 || ax > cw + 20 || ay < -20 || ay > ch + 20) continue;
+
+        var dotX = Math.max(margin, Math.min(cw - margin, ax));
+        var dotY = Math.max(margin, Math.min(ch - margin, ay));
+        var alpha = Math.max(0, Math.min(1, pt[2]));
+
+        ctx.font = '700 ' + titleSize + 'px "Plus Jakarta Sans", system-ui, sans-serif';
+        var wTitle = ctx.measureText(item.role).width;
+        ctx.font = '600 ' + subSize + 'px "Plus Jakarta Sans", system-ui, sans-serif';
+        var wSub = ctx.measureText(item.action).width;
+        var pillW = Math.ceil(Math.max(wTitle, wSub) + padX * 2);
+
+        var placeRight = dotX < cw * 0.56;
+        var placeBelow = dotY < ch * 0.24;
+        var leadX = Math.round(Math.max(16, cw * 0.018)) * (placeRight ? 1 : -1);
+        var leadY = Math.round(Math.max(18, ch * 0.028)) * (placeBelow ? 1 : -1);
+        var elbowX = dotX + leadX;
+        var elbowY = dotY + leadY;
+
+        var boxX = placeRight ? elbowX : elbowX - pillW;
+        var boxY = placeBelow ? elbowY : elbowY - pillH;
+        boxX = Math.max(margin, Math.min(cw - margin - pillW, boxX));
+        boxY = Math.max(margin, Math.min(ch - margin - pillH, boxY));
+
+        var anchorBoxX = placeRight ? boxX : boxX + pillW;
+        var anchorBoxY = boxY + pillH * 0.5;
+
+        ctx.globalAlpha = alpha;
+
+        // Ligne directrice fine (1px) vers le prestataire
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+        ctx.lineWidth = Math.max(1, cw / 1400);
+        ctx.beginPath();
+        ctx.moveTo(dotX, dotY);
+        ctx.lineTo(elbowX, elbowY);
+        ctx.lineTo(anchorBoxX, anchorBoxY);
+        ctx.stroke();
+
+        // Point d ancrage 5D (halo + coeur lumineux)
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+        ctx.beginPath();
+        ctx.arc(dotX, dotY, Math.max(5.5, titleSize * 0.45), 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(dotX, dotY, Math.max(2.6, titleSize * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Cartouche sobre Babifix (#0B1B34 haute lisibilite WCAG >= 8:1)
+        drawRoundRectPath(ctx, boxX, boxY, pillW, pillH, Math.round(titleSize * 0.55));
+        ctx.fillStyle = 'rgba(11, 27, 52, 0.90)';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.42)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 ' + titleSize + 'px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(item.role, boxX + padX, boxY + padY);
+
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = '600 ' + subSize + 'px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(item.action, boxX + padX, boxY + padY + titleSize + lineGap);
+      }
+
+      ctx.restore();
+    }
+
+    function renderFrame(frameFloat) {
+      var clampedFloat = Math.max(1, Math.min(totalFrames, frameFloat));
+      var clampedInt = Math.round(clampedFloat);
+      currentFrameFloat = clampedFloat;
+      lastDrawnExact = clampedInt;
+      var img = findNearestLoaded(clampedInt);
+      var metrics = null;
+      if (img) {
+        metrics = drawCoverImage(img);
+      } else {
+        var dims = syncCanvasResolution();
+        metrics = { cw: dims.cw, ch: dims.ch, dx: 0, dy: 0, dw: dims.cw, dh: dims.ch };
+      }
+      drawSpatialAnnotations(metrics, clampedFloat);
+    }
+
+    if (annotationsUrl && typeof window.fetch === 'function') {
+      window.fetch(annotationsUrl)
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (payload) {
+          if (!payload || !Array.isArray(payload.labels)) return;
+          annotLabels = payload.labels.map(function (lbl) {
+            var map = {};
+            var frames = Array.isArray(lbl.frames) ? lbl.frames : [];
+            for (var j = 0; j < frames.length; j++) {
+              var entry = frames[j];
+              map[entry[0]] = [entry[1], entry[2], entry[3]];
+            }
+            return {
+              id: lbl.id || '',
+              role: lbl.role || '',
+              action: lbl.action || '',
+              byFrame: map
+            };
+          });
+          renderFrame(currentFrameFloat);
+        })
+        .catch(function () {});
+    }
+
+    /* Prechargement progressif : keyframes (pas de 8) en priorite, puis reste par vagues */
+    var stepPriority = 8;
     var queue = [];
-    for (var k = 1; k <= totalFrames; k += 6) {
+    for (var k = 1; k <= totalFrames; k += stepPriority) {
       queue.push(k);
     }
     if (queue[queue.length - 1] !== totalFrames) queue.push(totalFrames);
     for (var m = 1; m <= totalFrames; m++) {
-      if ((m - 1) % 6 !== 0 && m !== totalFrames) queue.push(m);
+      if ((m - 1) % stepPriority !== 0 && m !== totalFrames) queue.push(m);
     }
 
     var cursor = 0;
     var inflight = 0;
-    var MAX_CONCURRENT = 6;
+    var MAX_CONCURRENT = useHdTier ? 6 : 4;
 
     function pumpQueue() {
       while (inflight < MAX_CONCURRENT && cursor < queue.length) {
@@ -164,8 +355,8 @@
             images[idx] = im;
             loaded[idx] = true;
             inflight--;
-            if (idx === currentFrame || (idx === 1 && currentFrame === 1) || Math.abs(idx - currentFrame) <= 3) {
-              renderFrame(currentFrame);
+            if (idx === lastDrawnExact || (idx === 1 && lastDrawnExact === 1) || Math.abs(idx - lastDrawnExact) <= 4) {
+              renderFrame(currentFrameFloat);
             }
             pumpQueue();
           };
@@ -185,9 +376,9 @@
       var rect = section.getBoundingClientRect();
       var travel = Math.max(1, section.offsetHeight - window.innerHeight);
       var p = Math.max(0, Math.min(1, -rect.top / travel));
-      var targetFrame = 1 + Math.round(p * (totalFrames - 1));
-      if (targetFrame !== currentFrame) {
-        renderFrame(targetFrame);
+      var targetFloat = 1 + p * (totalFrames - 1);
+      if (Math.abs(targetFloat - currentFrameFloat) >= 0.05) {
+        renderFrame(targetFloat);
       }
     }
 
@@ -196,7 +387,11 @@
         scrollRaf = requestAnimationFrame(syncFromStickyScroll);
       }
     }, { passive: true });
-    window.addEventListener('resize', syncFromStickyScroll, { passive: true });
+    window.addEventListener('resize', function () {
+      useHdTier = Boolean(frameBaseHd && window.innerWidth >= 920 && !slowNet);
+      syncCanvasResolution();
+      renderFrame(currentFrameFloat);
+    }, { passive: true });
 
     renderFrame(1);
     syncFromStickyScroll();

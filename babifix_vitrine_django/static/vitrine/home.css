@@ -641,7 +641,7 @@ html[data-theme="sombre"] .hero-phone-halo {
    ============================================================================ */
 .villa-3d-section {
   position: relative;
-  height: 420vh;
+  height: 540vh;
   background: #060d1b;
   margin: 0;
   padding: 0;
@@ -659,14 +659,13 @@ html[data-theme="sombre"] .hero-phone-halo {
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: cover;
   border: 0;
   border-radius: 0;
 }
 
 @media (max-width: 900px) {
   .villa-3d-section {
-    height: 300vh;
+    height: 360vh;
   }
 }
 

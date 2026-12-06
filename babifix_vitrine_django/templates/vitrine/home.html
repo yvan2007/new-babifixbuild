@@ -22,7 +22,7 @@
 {% endblock %}
 
 {% block extra_css %}
-  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261202f">
+  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261206a">
 {% endblock %}
 
 {% block content %}
@@ -225,11 +225,13 @@
   <div class="villa-3d-pin">
     <canvas
       id="villaCinemaCanvas"
-      width="1280"
-      height="720"
+      width="1920"
+      height="1080"
       data-frame-base="{% static 'vitrine/media/villa_frames/' %}"
-      data-frame-count="240"
-      data-frame-ver="20261202f"
+      data-frame-base-hd="{% static 'vitrine/media/villa_frames_hd/' %}"
+      data-annotations-url="{% static 'vitrine/media/villa_annotations.json' %}?v=20261206a"
+      data-frame-count="360"
+      data-frame-ver="20261206a"
     ></canvas>
   </div>
 </section>
