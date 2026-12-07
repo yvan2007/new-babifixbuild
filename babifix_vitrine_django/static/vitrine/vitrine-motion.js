@@ -90,21 +90,41 @@
     var pinWrap = section.querySelector('.villa-3d-pin');
     var frameBaseMob = canvas.getAttribute('data-frame-base') || '/static/vitrine/media/villa_frames/';
     var frameBaseHd = canvas.getAttribute('data-frame-base-hd') || '';
-    var annotationsUrl = canvas.getAttribute('data-annotations-url') || '';
-    var frameVer = canvas.getAttribute('data-frame-ver') || '20261206a';
-    var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '360', 10);
-    if (!totalFrames || totalFrames < 1) totalFrames = 360;
+    var annotationsUrlDesk = canvas.getAttribute('data-annotations-url') || '';
+    var annotationsUrlMob = canvas.getAttribute('data-annotations-mobile-url') || annotationsUrlDesk;
+    var frameVer = canvas.getAttribute('data-frame-ver') || '20261207a';
+    var totalFrames = parseInt(canvas.getAttribute('data-frame-count') || '420', 10);
+    if (!totalFrames || totalFrames < 1) totalFrames = 420;
+
+    function detectMobilePortrait() {
+      return window.innerWidth < 920 || window.innerHeight > window.innerWidth * 1.15;
+    }
 
     var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     var slowNet = !!(conn && (conn.saveData || /2g/i.test(conn.effectiveType || '')));
-    var useHdTier = Boolean(frameBaseHd && window.innerWidth >= 920 && !slowNet);
+    var useHdTier = Boolean(frameBaseHd && !detectMobilePortrait() && !slowNet);
     var frameBase = useHdTier ? frameBaseHd : frameBaseMob;
 
+    var MAX_DECODED = useHdTier ? 48 : 40;
+    var KEY_STEP = 30;
     var images = new Array(totalFrames + 1);
     var loaded = new Array(totalFrames + 1);
+    var loading = new Array(totalFrames + 1);
+    var lastUsed = new Array(totalFrames + 1);
+    var decodedCount = 0;
+    var lruTick = 0;
     var currentFrameFloat = 1;
     var lastDrawnExact = 1;
+    var prevDrawnExact = 1;
     var annotLabels = [];
+    var annotCache = {};
+    var queue = [];
+    var inflight = 0;
+    var cacheEpoch = 0;
+
+    function isKeyframe(idx) {
+      return idx === 1 || idx === totalFrames || ((idx - 1) % KEY_STEP === 0);
+    }
 
     function pad3(n) {
       if (n < 10) return '00' + n;
@@ -122,8 +142,8 @@
       var cssW = Math.max(320, Math.round(rect.width || window.innerWidth));
       var cssH = Math.max(240, Math.round(rect.height || window.innerHeight));
       var rawDpr = window.devicePixelRatio || 1;
-      var dpr = useHdTier ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 2.0);
-      var maxEdge = useHdTier ? 1920 : 1200;
+      var dpr = useHdTier ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 1.75);
+      var maxEdge = useHdTier ? 1920 : 1280;
       var scaleCap = Math.min(1, maxEdge / Math.max(cssW * dpr, cssH * dpr));
       var nextW = Math.max(320, Math.round(cssW * dpr * scaleCap));
       var nextH = Math.max(240, Math.round(cssH * dpr * scaleCap));
@@ -149,13 +169,48 @@
       return { cw: cw, ch: ch, dx: dx, dy: dy, dw: dw, dh: dh };
     }
 
+    function evictIfNeeded(anchor) {
+      while (decodedCount > MAX_DECODED) {
+        var bestIdx = -1;
+        var bestScore = -1;
+        for (var i = 1; i <= totalFrames; i++) {
+          if (!loaded[i] || i === anchor) continue;
+          var dist = Math.abs(i - anchor);
+          if (dist <= 6) continue;
+          var age = lruTick - (lastUsed[i] || 0);
+          var score = (isKeyframe(i) ? 0 : 100000) + dist * 16 + Math.min(age, 500);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx < 1) break;
+        if (images[bestIdx]) {
+          images[bestIdx].src = '';
+          images[bestIdx] = null;
+        }
+        loaded[bestIdx] = false;
+        loading[bestIdx] = false;
+        decodedCount = Math.max(0, decodedCount - 1);
+      }
+    }
+
     function findNearestLoaded(target) {
-      if (loaded[target] && images[target]) return images[target];
+      if (loaded[target] && images[target]) {
+        lastUsed[target] = ++lruTick;
+        return images[target];
+      }
       for (var d = 1; d < totalFrames; d++) {
         var lo = target - d;
-        if (lo >= 1 && loaded[lo] && images[lo]) return images[lo];
+        if (lo >= 1 && loaded[lo] && images[lo]) {
+          lastUsed[lo] = ++lruTick;
+          return images[lo];
+        }
         var hi = target + d;
-        if (hi <= totalFrames && loaded[hi] && images[hi]) return images[hi];
+        if (hi <= totalFrames && loaded[hi] && images[hi]) {
+          lastUsed[hi] = ++lruTick;
+          return images[hi];
+        }
       }
       return null;
     }
@@ -202,8 +257,8 @@
       if (!annotLabels.length || !metrics) return;
       var cw = metrics.cw;
       var ch = metrics.ch;
-      var isCompact = cw < 760;
-      var titleSize = Math.round(Math.max(11, Math.min(14, cw * (isCompact ? 0.021 : 0.011))));
+      var isCompact = cw < 760 || !useHdTier;
+      var titleSize = Math.round(Math.max(11, Math.min(15, cw * (isCompact ? 0.022 : 0.011))));
       var subSize = Math.round(Math.max(10, titleSize - 2));
       var padX = Math.round(titleSize * 0.85);
       var padY = Math.round(titleSize * 0.52);
@@ -250,7 +305,6 @@
 
         ctx.globalAlpha = alpha;
 
-        // Ligne directrice fine (1px) vers le prestataire
         ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
         ctx.lineWidth = Math.max(1, cw / 1400);
         ctx.beginPath();
@@ -259,7 +313,6 @@
         ctx.lineTo(anchorBoxX, anchorBoxY);
         ctx.stroke();
 
-        // Point d ancrage 5D (halo + coeur lumineux)
         ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
         ctx.beginPath();
         ctx.arc(dotX, dotY, Math.max(5.5, titleSize * 0.45), 0, Math.PI * 2);
@@ -270,7 +323,6 @@
         ctx.arc(dotX, dotY, Math.max(2.6, titleSize * 0.22), 0, Math.PI * 2);
         ctx.fill();
 
-        // Cartouche sobre Babifix (#0B1B34 haute lisibilite WCAG >= 8:1)
         drawRoundRectPath(ctx, boxX, boxY, pillW, pillH, Math.round(titleSize * 0.55));
         ctx.fillStyle = 'rgba(11, 27, 52, 0.90)';
         ctx.fill();
@@ -290,11 +342,140 @@
       ctx.restore();
     }
 
+    function applyAnnotationsPayload(payload) {
+      if (!payload || !Array.isArray(payload.labels)) return;
+      annotLabels = payload.labels.map(function (lbl) {
+        var map = {};
+        var frames = Array.isArray(lbl.frames) ? lbl.frames : [];
+        for (var j = 0; j < frames.length; j++) {
+          var entry = frames[j];
+          map[entry[0]] = [entry[1], entry[2], entry[3]];
+        }
+        return {
+          id: lbl.id || '',
+          role: lbl.role || '',
+          action: lbl.action || '',
+          byFrame: map
+        };
+      });
+    }
+
+    function loadActiveAnnotations() {
+      var targetUrl = useHdTier ? annotationsUrlDesk : annotationsUrlMob;
+      if (!targetUrl || typeof window.fetch !== 'function') return;
+      if (annotCache[targetUrl]) {
+        applyAnnotationsPayload(annotCache[targetUrl]);
+        renderFrame(currentFrameFloat);
+        return;
+      }
+      var reqEpoch = cacheEpoch;
+      window.fetch(targetUrl)
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (payload) {
+          if (!payload) return;
+          annotCache[targetUrl] = payload;
+          if (reqEpoch !== cacheEpoch) return;
+          applyAnnotationsPayload(payload);
+          renderFrame(currentFrameFloat);
+        })
+        .catch(function () {});
+    }
+
+    function pumpQueue() {
+      var maxConcurrent = useHdTier ? 5 : 3;
+      while (inflight < maxConcurrent && queue.length > 0) {
+        var idx = queue.shift();
+        if (idx < 1 || idx > totalFrames || loaded[idx] || loading[idx]) continue;
+        (function (frameIdx, epochSnap) {
+          loading[frameIdx] = true;
+          inflight++;
+          var im = new Image();
+          im.decoding = 'async';
+          im.onload = function () {
+            inflight--;
+            loading[frameIdx] = false;
+            if (epochSnap !== cacheEpoch) {
+              im.src = '';
+              return;
+            }
+            if (!loaded[frameIdx]) {
+              decodedCount++;
+            }
+            images[frameIdx] = im;
+            loaded[frameIdx] = true;
+            lastUsed[frameIdx] = ++lruTick;
+            evictIfNeeded(lastDrawnExact);
+            if (Math.abs(frameIdx - lastDrawnExact) <= 4 || (frameIdx === 1 && lastDrawnExact === 1)) {
+              renderFrame(currentFrameFloat);
+            }
+            pumpQueue();
+          };
+          im.onerror = function () {
+            inflight--;
+            loading[frameIdx] = false;
+            pumpQueue();
+          };
+          im.src = frameUrl(frameIdx);
+        })(idx, cacheEpoch);
+      }
+    }
+
+    function enqueueWindow(centerInt, includeKeyframes) {
+      var dir = centerInt >= prevDrawnExact ? 1 : -1;
+      var radius = useHdTier ? 16 : 14;
+      var desired = [];
+      desired.push(centerInt);
+      for (var d = 1; d <= radius; d++) {
+        var ahead = centerInt + dir * d;
+        var behind = centerInt - dir * d;
+        if (ahead >= 1 && ahead <= totalFrames) desired.push(ahead);
+        if (d <= 8 && behind >= 1 && behind <= totalFrames) desired.push(behind);
+      }
+      if (includeKeyframes) {
+        for (var k = 1; k <= totalFrames; k += KEY_STEP) desired.push(k);
+        desired.push(totalFrames);
+      }
+      var nextQ = [];
+      var seen = {};
+      for (var i = 0; i < desired.length; i++) {
+        var f = desired[i];
+        if (f >= 1 && f <= totalFrames && !seen[f] && !loaded[f] && !loading[f]) {
+          seen[f] = true;
+          nextQ.push(f);
+        }
+      }
+      queue = nextQ;
+      pumpQueue();
+    }
+
+    function resetCacheForTier() {
+      cacheEpoch++;
+      for (var i = 1; i <= totalFrames; i++) {
+        if (images[i]) {
+          images[i].src = '';
+          images[i] = null;
+        }
+        loaded[i] = false;
+        loading[i] = false;
+        lastUsed[i] = 0;
+      }
+      decodedCount = 0;
+      queue = [];
+      frameBase = useHdTier ? frameBaseHd : frameBaseMob;
+      MAX_DECODED = useHdTier ? 48 : 40;
+      loadActiveAnnotations();
+      enqueueWindow(lastDrawnExact, true);
+    }
+
     function renderFrame(frameFloat) {
       var clampedFloat = Math.max(1, Math.min(totalFrames, frameFloat));
       var clampedInt = Math.round(clampedFloat);
       currentFrameFloat = clampedFloat;
-      lastDrawnExact = clampedInt;
+      if (clampedInt !== lastDrawnExact) {
+        prevDrawnExact = lastDrawnExact;
+        lastDrawnExact = clampedInt;
+        enqueueWindow(clampedInt, false);
+      }
       var img = findNearestLoaded(clampedInt);
       var metrics = null;
       if (img) {
@@ -305,70 +486,6 @@
       }
       drawSpatialAnnotations(metrics, clampedFloat);
     }
-
-    if (annotationsUrl && typeof window.fetch === 'function') {
-      window.fetch(annotationsUrl)
-        .then(function (res) { return res.ok ? res.json() : null; })
-        .then(function (payload) {
-          if (!payload || !Array.isArray(payload.labels)) return;
-          annotLabels = payload.labels.map(function (lbl) {
-            var map = {};
-            var frames = Array.isArray(lbl.frames) ? lbl.frames : [];
-            for (var j = 0; j < frames.length; j++) {
-              var entry = frames[j];
-              map[entry[0]] = [entry[1], entry[2], entry[3]];
-            }
-            return {
-              id: lbl.id || '',
-              role: lbl.role || '',
-              action: lbl.action || '',
-              byFrame: map
-            };
-          });
-          renderFrame(currentFrameFloat);
-        })
-        .catch(function () {});
-    }
-
-    /* Prechargement progressif : keyframes (pas de 8) en priorite, puis reste par vagues */
-    var stepPriority = 8;
-    var queue = [];
-    for (var k = 1; k <= totalFrames; k += stepPriority) {
-      queue.push(k);
-    }
-    if (queue[queue.length - 1] !== totalFrames) queue.push(totalFrames);
-    for (var m = 1; m <= totalFrames; m++) {
-      if ((m - 1) % stepPriority !== 0 && m !== totalFrames) queue.push(m);
-    }
-
-    var cursor = 0;
-    var inflight = 0;
-    var MAX_CONCURRENT = useHdTier ? 6 : 4;
-
-    function pumpQueue() {
-      while (inflight < MAX_CONCURRENT && cursor < queue.length) {
-        (function (idx) {
-          inflight++;
-          var im = new Image();
-          im.decoding = 'async';
-          im.onload = function () {
-            images[idx] = im;
-            loaded[idx] = true;
-            inflight--;
-            if (idx === lastDrawnExact || (idx === 1 && lastDrawnExact === 1) || Math.abs(idx - lastDrawnExact) <= 4) {
-              renderFrame(currentFrameFloat);
-            }
-            pumpQueue();
-          };
-          im.onerror = function () {
-            inflight--;
-            pumpQueue();
-          };
-          im.src = frameUrl(idx);
-        })(queue[cursor++]);
-      }
-    }
-    pumpQueue();
 
     var scrollRaf = 0;
     function syncFromStickyScroll() {
@@ -388,13 +505,49 @@
       }
     }, { passive: true });
     window.addEventListener('resize', function () {
-      useHdTier = Boolean(frameBaseHd && window.innerWidth >= 920 && !slowNet);
+      var nextHd = Boolean(frameBaseHd && !detectMobilePortrait() && !slowNet);
+      if (nextHd !== useHdTier) {
+        useHdTier = nextHd;
+        resetCacheForTier();
+      }
       syncCanvasResolution();
       renderFrame(currentFrameFloat);
     }, { passive: true });
 
+    var prefetchStarted = false;
+    function kickPrefetch() {
+      if (prefetchStarted) return;
+      prefetchStarted = true;
+      enqueueWindow(lastDrawnExact, true);
+    }
+
+    loadActiveAnnotations();
+    queue = [1];
+    pumpQueue();
     renderFrame(1);
     syncFromStickyScroll();
+
+    if (document.readyState === 'complete') {
+      setTimeout(kickPrefetch, 40);
+    } else {
+      window.addEventListener('load', function () {
+        setTimeout(kickPrefetch, 40);
+      }, { once: true });
+    }
+    if ('IntersectionObserver' in window) {
+      var obs = new IntersectionObserver(function (entries) {
+        for (var i = 0; i < entries.length; i++) {
+          if (entries[i].isIntersecting) {
+            kickPrefetch();
+            obs.disconnect();
+            break;
+          }
+        }
+      }, { rootMargin: '900px 0px' });
+      obs.observe(section);
+    } else {
+      setTimeout(kickPrefetch, 400);
+    }
   }
 
   /* Initialisation globale GSAP + ScrollTrigger */

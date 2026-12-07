@@ -272,8 +272,13 @@ class VitrineSecurityAndUiTests(TestCase):
             static_root / "subpages.css",
             static_root / "media" / "abidjan-skyline.jpg",
             static_root / "media" / "villa-serenite.jpg",
+            static_root / "media" / "villa_annotations.json",
+            static_root / "media" / "villa_annotations_mobile.json",
             static_root / "media" / "villa_frames" / "f_001.webp",
             static_root / "media" / "villa_frames" / "f_192.webp",
+            static_root / "media" / "villa_frames" / "f_420.webp",
+            static_root / "media" / "villa_frames_hd" / "f_001.webp",
+            static_root / "media" / "villa_frames_hd" / "f_420.webp",
         ]
         for fpath in required_files:
             self.assertTrue(fpath.exists() and fpath.stat().st_size > 0, f"Fichier manquant ou vide: {fpath}")
