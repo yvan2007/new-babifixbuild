@@ -156,3 +156,143 @@ def public_verify_qr_card(request, kind: str, code: str):
         {"qr": data},
         status=200 if data["valid"] else 404,
     )
+
+
+def _extract_qr_code(raw: str) -> tuple[str | None, str]:
+    """Extrait (kind, code) depuis un code brut ('12-abcd') ou une URL /verify/pro/12-abcd/."""
+    s = (raw or "").strip()
+    if not s:
+        return None, ""
+    if "/verify/" in s:
+        tail = s.split("/verify/", 1)[1].strip("/")
+        parts = tail.split("/")
+        if len(parts) >= 2:
+            return parts[0].lower(), parts[1].strip()
+    return None, s
+
+
+@require_GET
+def api_prestataire_arrival_qr(request, reference):
+    """GET /api/prestataire/requests/<ref>/arrival-qr/ : QR dynamique d'arrivee chantier."""
+    from .auth import require_api_auth as _req_auth
+    return _arrival_qr_get_impl(request, reference)
+
+
+def _arrival_qr_get_impl(request, reference):
+    from .auth import verify_token
+    auth_h = request.META.get("HTTP_AUTHORIZATION", "")
+    if not auth_h.startswith("Bearer "):
+        return JsonResponse({"error": "unauthorized"}, status=401)
+    tok = verify_token(auth_h[7:].strip())
+    if not tok or tok.get("role") not in ("prestataire", "admin"):
+        return JsonResponse({"error": "forbidden"}, status=403)
+    uid = tok.get("uid")
+    res = Reservation.objects.select_related("assigned_provider").filter(reference=reference).first()
+    if not res:
+        return JsonResponse({"error": "not_found"}, status=404)
+    prov = res.assigned_provider
+    if not prov or (tok.get("role") != "admin" and prov.user_id != uid):
+        return JsonResponse({"error": "forbidden"}, status=403)
+    if not res.arrival_qr_token:
+        res.arrival_qr_token = sign_wallet_qr_code("arrival", f"{res.reference}:{prov.pk}")
+        res.save(update_fields=["arrival_qr_token"])
+    return JsonResponse({
+        "ok": True,
+        "reference": res.reference,
+        "provider_id": prov.pk,
+        "provider_nom": prov.nom,
+        "pro_card_code": sign_wallet_qr_code("pro", prov.pk),
+        "arrival_qr_token": res.arrival_qr_token,
+        "verify_url": build_wallet_qr_url("pro", prov.pk, request=request),
+        "arrival_qr_verified": bool(res.arrival_qr_verified),
+    })
+
+
+def api_client_verify_arrival_qr(request, reference):
+    """POST /api/client/reservations/<ref>/verify-arrival-qr/
+    Protocole Anti-Apprenti : valide que le QR scanne correspond bien a l'artisan assigne.
+    """
+    import json
+    from django.utils import timezone
+    from .auth import verify_token
+    from .models import AdminAuditLog
+
+    if request.method != "POST":
+        return JsonResponse({"error": "method_not_allowed"}, status=405)
+    auth_h = request.META.get("HTTP_AUTHORIZATION", "")
+    if not auth_h.startswith("Bearer "):
+        return JsonResponse({"error": "unauthorized"}, status=401)
+    tok = verify_token(auth_h[7:].strip())
+    if not tok or tok.get("role") not in ("client", "admin"):
+        return JsonResponse({"error": "forbidden"}, status=403)
+    uid = tok.get("uid")
+    res = Reservation.objects.select_related("assigned_provider").filter(reference=reference).first()
+    if not res:
+        return JsonResponse({"error": "not_found"}, status=404)
+    if tok.get("role") != "admin" and res.client_user_id != uid:
+        return JsonResponse({"error": "forbidden"}, status=403)
+
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+
+    raw_qr = (body.get("qr_code") or body.get("code") or body.get("url") or "").strip()
+    if not raw_qr:
+        return JsonResponse({"error": "qr_code_required"}, status=400)
+
+    kind, code = _extract_qr_code(raw_qr)
+    matched_provider_id = None
+
+    # 1. Token specifique d'arrivee sur la reservation
+    if res.arrival_qr_token and raw_qr == res.arrival_qr_token:
+        matched_provider_id = res.assigned_provider_id
+    else:
+        obj_pro = _verify_wallet_qr_code("pro", code)
+        if obj_pro and obj_pro.isdigit():
+            matched_provider_id = int(obj_pro)
+        elif not kind:
+            # Accepter token signe arrival:{ref}:{pid}
+            expected_arrival = sign_wallet_qr_code("arrival", f"{res.reference}:{res.assigned_provider_id}")
+            if raw_qr == expected_arrival:
+                matched_provider_id = res.assigned_provider_id
+
+    if not res.assigned_provider_id or matched_provider_id != res.assigned_provider_id:
+        res.garantie_active = False
+        res.garantie_annulee_motif = "QR non conforme ou apprenti non certifie sur site"
+        res.save(update_fields=["garantie_active", "garantie_annulee_motif"])
+        AdminAuditLog.objects.create(
+            admin_user=None,
+            action=AdminAuditLog.ActionType.OTHER,
+            target_type="Reservation",
+            target_id=res.pk,
+            target_label=res.reference,
+            details={"event": "anti_apprenti_mismatch", "scanned": raw_qr[:100]},
+        )
+        return JsonResponse(
+            {
+                "error": "apprenti_non_autorise",
+                "arrival_qr_verified": False,
+                "garantie_active": False,
+                "message": "L'artisan present ne correspond pas au profil certifie assigne. Garantie et assurance annulees.",
+            },
+            status=403,
+        )
+
+    res.arrival_qr_verified = True
+    res.arrival_qr_verified_at = timezone.now()
+    res.garantie_active = True
+    res.garantie_annulee_motif = ""
+    res.save(update_fields=[
+        "arrival_qr_verified",
+        "arrival_qr_verified_at",
+        "garantie_active",
+        "garantie_annulee_motif",
+    ])
+    return JsonResponse({
+        "ok": True,
+        "reference": res.reference,
+        "arrival_qr_verified": True,
+        "garantie_active": True,
+        "provider_nom": res.assigned_provider.nom if res.assigned_provider else "",
+    })

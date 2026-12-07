@@ -2,23 +2,38 @@
 import re
 
 _EMAIL_RE = re.compile(r"[\w.+\-]+@[\w\-]+\.[\w.\-]+")
-# Suite de chiffres avec séparateurs éventuels (espaces, points, tirets, +).
-_DIGIT_RUN_RE = re.compile(r"\+?\d[\d\s.\-]{5,}\d")
+# Suite de chiffres avec separateurs eventuels (espaces, points, tirets, slashes, underscores, +).
+_DIGIT_RUN_RE = re.compile(
+    r"\+?\d[\d\s.\-_,/•*]{6,}\d(?:\s*(?:fcfa|xof|f\b))?",
+    re.IGNORECASE,
+)
+# Liens externes / raccourcisseurs / reseaux sociaux / domaines nus (anti-contournement chat).
+_URL_RE = re.compile(
+    r"(?:"
+    r"https?://\S+"
+    r"|www\.[^\s]+"
+    r"|(?:wa\.me|t\.me|bit\.ly|tinyurl\.com|goo\.gl|instagram\.com|facebook\.com|fb\.com|tiktok\.com|youtube\.com|youtu\.be)/\S*"
+    r"|\b[a-zA-Z0-9][a-zA-Z0-9\-]{1,62}\.(?:ci|com|net|org|fr|io|co|me|xyz|app|shop|store|site|info|biz)(?:/[^\s]*)?"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def mask_contacts(text: str) -> str:
-    """Masque les numéros de téléphone et adresses e-mail dans un message de
-    chat, pour décourager le contournement de la plateforme (les deux parties
-    règlent et échangent DANS l'app). On ne masque que ce qui ressemble
-    clairement à un contact : e-mails, et suites d'au moins 8 chiffres (un
-    numéro ivoirien en fait 10 ; un montant comme 10000 n'en a que 5 → épargné).
+    """Masque les numeros de telephone, emails et liens externes dans le chat
+    pour prevenir tout contournement hors plateforme.
     """
     if not text:
         return text
     text = _EMAIL_RE.sub("•••@•••", text)
+    text = _URL_RE.sub("🔗 [lien bloque]", text)
 
     def _mask_num(m: "re.Match") -> str:
-        digits = sum(c.isdigit() for c in m.group(0))
-        return "☎ ••••••" if digits >= 8 else m.group(0)
+        raw = m.group(0)
+        low = raw.lower()
+        digits = sum(c.isdigit() for c in raw)
+        if ("fcfa" in low or "xof" in low or low.endswith("f")) and digits <= 8:
+            return raw
+        return "☎ ••••••" if digits >= 8 else raw
 
     return _DIGIT_RUN_RE.sub(_mask_num, text)

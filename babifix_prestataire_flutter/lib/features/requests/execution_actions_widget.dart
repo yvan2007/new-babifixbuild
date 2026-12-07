@@ -49,6 +49,8 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
   EscrowQuote? _quote;
   bool _loading = true;
   bool _busy = false;
+  String? _closingVideoUrl;
+  int _closingVideoSec = 0;
 
   @override
   void initState() {
@@ -136,34 +138,92 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
     }
   }
 
+  Future<void> _uploadClosingVideo() async {
+    final picker = ImagePicker();
+    final x = await picker.pickVideo(
+      source: ImageSource.camera,
+      maxDuration: const Duration(seconds: 20),
+    );
+    if (x == null) return;
+    setState(() => _busy = true);
+    try {
+      final url = await MediaApi.uploadFile(x.path);
+      if (url.isEmpty) {
+        _snack('Echec upload de la video de preuve.');
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _closingVideoUrl = url;
+          _closingVideoSec = 10;
+        });
+      }
+      _snack('Video preuve 10s enregistree.');
+    } catch (e) {
+      _snack('Erreur video : $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _terminer() async {
-    if (widget.photosApres.isEmpty) {
-      final go = await showDialog<bool>(
+    if (widget.photosApres.isEmpty && (_closingVideoUrl == null || _closingVideoUrl!.isEmpty)) {
+      await showModalBottomSheet<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Aucune photo après'),
-          content: const Text(
-            "Vous n'avez ajouté aucune photo après intervention. "
-            'Le client risque de refuser la confirmation. Continuer ?',
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Preuve de cloture obligatoire',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Ajoutez une video (10 secondes min.) ou des photos apres travaux avant de clore. L\'upload lance le compte a rebours client de 48h.',
+                  style: TextStyle(fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _uploadClosingVideo();
+                  },
+                  icon: const Icon(Icons.videocam_rounded),
+                  label: const Text('Filmer la preuve (10s)'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _uploadPhotos('apres');
+                  },
+                  icon: const Icon(Icons.photo_camera_rounded),
+                  label: const Text('Ajouter des photos apres'),
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Ajouter d\'abord'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Terminer quand même'),
-            ),
-          ],
         ),
       );
-      if (go != true) return;
+      return;
     }
     setState(() => _busy = true);
     try {
-      await ReservationApi.terminer(widget.reservationReference);
-      _snack('Travaux marqués terminés. Le client doit confirmer.');
+      await ReservationApi.terminer(
+        widget.reservationReference,
+        preuveVideoUrl: _closingVideoUrl,
+        dureeSec: _closingVideoSec > 0 ? _closingVideoSec : null,
+        photosApres: widget.photosApres.isNotEmpty ? widget.photosApres : null,
+      );
+      _snack('Travaux termines ! Compte a rebours de 48h lance pour le client.');
       widget.onChanged?.call();
     } on BabifixApiException catch (e) {
       _snack(e.message);
@@ -314,8 +374,21 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
               ],
             ),
             const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _uploadClosingVideo,
+              icon: Icon(
+                _closingVideoUrl != null ? Icons.check_circle_rounded : Icons.videocam_rounded,
+                size: 18,
+              ),
+              label: Text(
+                _closingVideoUrl != null
+                    ? 'Video preuve 10s prete'
+                    : 'Filmer preuve cloture (10s min.)',
+              ),
+            ),
+            const SizedBox(height: 10),
             BabifixButton(
-              label: 'Marquer terminé',
+              label: 'Marquer terminé (lancer 48h)',
               icon: Icons.check_circle_rounded,
               backgroundColor: BabifixDesign.ciBlue,
               isLoading: _busy,
@@ -328,7 +401,7 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
               child: Center(
                 child: Text(
                   s == 'En attente client'
-                      ? 'En attente de confirmation du client.'
+                      ? 'Compte a rebours 48h actif : en attente de validation client.'
                       : s == 'Terminee'
                           ? 'Prestation terminee'
                           : s == 'Confirmee'

@@ -902,13 +902,13 @@ html[data-theme="sombre"] .bx-nav-cta:hover { background: #c2410c; }
 .bx-support-ico svg { width: 15px; height: 15px; }
 @media (max-width: 640px) {
   .bx-support-float {
-    right: 14px;
-    bottom: 14px;
-    padding: 8px;
-    gap: 0;
-  }
-  .bx-support-float > span:not(.bx-support-ico) {
-    display: none;
+    right: 12px;
+    bottom: 12px;
+    padding: 8px 12px;
+    gap: 7px;
+    font-size: 11.5px;
+    max-width: calc(100vw - 24px);
+    white-space: nowrap;
   }
 }
 

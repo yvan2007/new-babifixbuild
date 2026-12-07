@@ -143,6 +143,22 @@ class ProviderSubscriptionService:
                 success=False,
                 error="invalid_tier",
             )
+        # Periode probatoire (5 premieres missions) : pas d'acces aux formules payantes Silver/Gold
+        if getattr(provider, "en_periode_probatoire", False):
+            from ..models import PlatformConfig, Reservation
+            req_m = int(getattr(PlatformConfig.get_solo(), "probation_missions_requises", 5) or 5)
+            done_cnt = max(
+                int(getattr(provider, "probation_missions_validees", 0) or 0),
+                Reservation.objects.filter(assigned_provider=provider, statut=Reservation.Status.DONE).count(),
+            )
+            if done_cnt < req_m:
+                return SubscriptionResult(
+                    success=False,
+                    error="probation_active",
+                )
+            provider.en_periode_probatoire = False
+            provider.probation_missions_validees = done_cnt
+            provider.save(update_fields=["en_periode_probatoire", "probation_missions_validees"])
         
         try:
             # Mettre a jour le provider
@@ -318,7 +334,9 @@ class ProviderSubscriptionService:
 
     @classmethod
     def devis_quota(cls, provider: Provider) -> Optional[int]:
-        """Quota de devis actifs autorises (None = illimite)."""
+        """Quota de devis actifs autorises (limite a 2 pendant periode probatoire)."""
+        if getattr(provider, "en_periode_probatoire", False):
+            return 2
         std_cfg, prem_tiers = _get_live_tiers()
         sub = cls.get_subscription(provider)
         if sub:

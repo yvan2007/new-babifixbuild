@@ -94,16 +94,25 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
   }
 
   double get _sousTotal => _lignes.fold<double>(0, (s, l) => s + l.total);
-  double get _baseTotal {
-    final b = _sousTotal - _remise;
+  double get _fournituresTotal => _lignes
+      .where((l) => l.typeLigne == DevisLineType.fourniture)
+      .fold<double>(0, (s, l) => s + l.total);
+  double get _mainOeuvreNet {
+    final moBrut = (_sousTotal - _fournituresTotal).clamp(0.0, double.infinity);
+    final b = moBrut - _remise;
     return b < 0 ? 0 : b;
   }
 
-  // Taux de commission EFFECTIF du presta (réduction premium incluse), chargé
-  // depuis le serveur. 18 par défaut tant que non chargé.
+  double get _baseTotal => (_sousTotal - _remise) < 0 ? 0 : (_sousTotal - _remise);
+
+  // Regle d'or Devis Scinde : 0% sur FOURNITURE, commission split sur MAIN_OEUVRE
+  // (part client = 6% frais garantie ; part artisan = commissionRate - 6%).
   int _commissionRate = 18;
-  double get _commission => _baseTotal * _commissionRate / 100;
-  double get _net => _baseTotal - _commission;
+  double get _fraisGarantieClient => _mainOeuvreNet > 0 ? _mainOeuvreNet * 6 / 100 : 0;
+  double get _commissionPro => _mainOeuvreNet * (_commissionRate > 6 ? _commissionRate - 6 : 0) / 100;
+  double get _commission => _commissionPro + _fraisGarantieClient;
+  double get _totalClientTtc => _fournituresTotal + _mainOeuvreNet + _fraisGarantieClient;
+  double get _net => _fournituresTotal + (_mainOeuvreNet - _commissionPro);
 
   Future<void> _addDiagPhoto() async {
     if (_diagPhotos.length >= 6) {
@@ -587,8 +596,12 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
       remise: _remise,
       commissionRate: _commissionRate,
       commissionMontant: _commission,
-      totalTtc: _baseTotal,
+      totalTtc: _totalClientTtc,
       netPrestataire: _net,
+      totalFournitures: _fournituresTotal,
+      totalMainOeuvre: _mainOeuvreNet,
+      fraisGarantieClientMontant: _fraisGarantieClient,
+      commissionProMontant: _commissionPro,
       notePrestataire: _noteCtl.text.trim(),
       validiteJours: int.tryParse(_validiteCtl.text.trim()) ?? 7,
       statut: DevisStatus.brouillon,
@@ -1857,8 +1870,12 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
                 remise: _remise,
                 commissionRate: _commissionRate,
                 commissionMontant: _commission,
-                totalTtc: _baseTotal,
+                totalTtc: _totalClientTtc,
                 netPrestataire: _net,
+                totalFournitures: _fournituresTotal,
+                totalMainOeuvre: _mainOeuvreNet,
+                fraisGarantieClient: _fraisGarantieClient,
+                commissionProMontant: _commissionPro,
                 compact: true,
                 showProviderNet: true,
               ),

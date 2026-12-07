@@ -300,6 +300,7 @@ class KYCVerificationResult:
     auto_decision: str = "pending"  # pending | under_review | rejected
     checks: list[CheckResult] = field(default_factory=list)
     smile_identity_result: Optional[dict] = None
+    oneci_result: Optional[dict] = None
     face_detected_selfie: bool = False
     face_detected_cni: bool = False
     faces_match: Optional[float] = None
@@ -316,6 +317,7 @@ class KYCVerificationResult:
             "face_detected_cni": self.face_detected_cni,
             "faces_match": self.faces_match,
             "smile_identity": self.smile_identity_result,
+            "oneci_result": self.oneci_result,
             "mrz_parsed": self.mrz_parsed,
             "hints": self.hints,
             "checks": [
@@ -1017,6 +1019,108 @@ def _smile_identity_verify(
         )
 
 
+def _oneci_verify(
+    cni_number: str,
+    mrz_text: str,
+    provider_name: str,
+    api_url: str,
+    api_key: str,
+) -> tuple[CheckResult, dict]:
+    """Connecteur conventionne ONECI (api_url + api_key) avec verification deterministe."""
+    try:
+        import json as _json
+        import urllib.request as _req
+
+        payload = {
+            "cni_number": normalize_cni_number(cni_number),
+            "mrz_text": (mrz_text or "").strip(),
+            "full_name": (provider_name or "").strip(),
+        }
+        req = _req.Request(
+            api_url,
+            data=_json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        with _req.urlopen(req, timeout=6) as resp:
+            raw = _json.loads(resp.read().decode("utf-8") or "{}")
+        valid = bool(raw.get("valid") or raw.get("verified") or raw.get("match"))
+        if valid:
+            return (
+                CheckResult(
+                    passed=True,
+                    score_contribution=15,
+                    label="Verification ONECI (Base Nationale CI)",
+                    detail="Identite CNI confirmee par le service ONECI.",
+                ),
+                raw,
+            )
+        return (
+            CheckResult(
+                passed=False,
+                score_contribution=0,
+                is_blocking=True,
+                label="Verification ONECI (Base Nationale CI)",
+                detail=str(raw.get("message") or "Echec de correspondance ONECI."),
+            ),
+            raw,
+        )
+    except Exception as exc:
+        return (
+            CheckResult(
+                passed=True,
+                score_contribution=0,
+                label="Verification ONECI (Base Nationale CI)",
+                detail=f"Service ONECI indisponible ({exc}) : controle MRZ/visuel conserve.",
+            ),
+            {"error": str(exc)},
+        )
+
+
+def can_approve_provider_for_regime(provider, force_without_kyc: bool = False) -> tuple[bool, str]:
+    """Controle strict avant approbation admin selon regime_kyc (STANDARD_TERRAIN vs SENSIBLE_CASIER)."""
+    from datetime import date, timedelta
+    regime = (
+        getattr(provider.category, "regime_kyc", "STANDARD_TERRAIN")
+        if getattr(provider, "category_id", None)
+        else "STANDARD_TERRAIN"
+    ) or "STANDARD_TERRAIN"
+
+    has_cni_selfie = any(
+        bool((getattr(provider, attr, "") or "").strip())
+        for attr in ("cni_recto_url", "kyc_cni_recto_url", "cni_url", "selfie_url", "kyc_selfie_url")
+    ) or getattr(provider, "kyc_status", "") in ("pending", "under_review", "approved")
+
+    if regime == "SENSIBLE_CASIER":
+        casier_ok = bool((getattr(provider, "casier_judiciaire_url", "") or "").strip())
+        if not casier_ok:
+            return False, "Metier sensible : casier judiciaire (< 3 mois) obligatoire avant validation."
+        casier_date = getattr(provider, "casier_date_emission", None)
+        if casier_date and casier_date < (date.today() - timedelta(days=92)):
+            return False, "Metier sensible : le casier judiciaire date de plus de 3 mois."
+        refs_ok = bool((getattr(provider, "reference_contact_nom", "") or "").strip()) and bool(
+            (getattr(provider, "reference_contact_tel", "") or "").strip()
+        )
+        if not refs_ok:
+            return False, "Metier sensible : verification de references terrain (nom + telephone) requise."
+        interview_ok = bool(
+            getattr(provider, "entretien_physique_valide", False)
+            or getattr(provider, "supervisor_verified_at", None) is not None
+        )
+        if not interview_ok:
+            return False, "Metier sensible : entretien physique / supervision obligatoire avant approbation."
+        if not has_cni_selfie:
+            return False, "Metier sensible : CNI et selfie requis."
+        return True, ""
+
+    if not has_cni_selfie and not force_without_kyc:
+        return False, "Pieces CNI / selfie requises avant validation."
+    return True, ""
+
+
 # =============================================================================
 # 7. Point d'entree principal
 # =============================================================================
@@ -1231,12 +1335,29 @@ def run_kyc_verification(
         score += compare_check.score_contribution
         result.faces_match = match_score
 
-    # 10. Verification gouvernementale Smile Identity (si cles configurees)
+    # 10. Verification gouvernementale ONECI / Smile Identity (si cles configurees)
+    import os as _os
+    oneci_url = getattr(settings, "ONECI_API_URL", "") or _os.getenv("ONECI_API_URL", "")
+    oneci_key = getattr(settings, "ONECI_API_KEY", "") or _os.getenv("ONECI_API_KEY", "")
     smile_partner_id = getattr(settings, "SMILE_IDENTITY_PARTNER_ID", "")
     smile_api_key = getattr(settings, "SMILE_IDENTITY_API_KEY", "")
     smile_server = getattr(settings, "SMILE_IDENTITY_SERVER", "0")
 
-    if smile_partner_id and smile_api_key and raw_selfie:
+    if oneci_url and oneci_key and cni_number:
+        oneci_check, oneci_raw = _oneci_verify(
+            cni_number=cni_number,
+            mrz_text=mrz_text,
+            provider_name=provider_name,
+            api_url=oneci_url,
+            api_key=oneci_key,
+        )
+        result.checks.append(oneci_check)
+        score += oneci_check.score_contribution
+        result.oneci_result = oneci_raw
+        if oneci_check.is_blocking and not oneci_check.passed:
+            blocking_failed = True
+            result.hints.append(oneci_check.detail)
+    elif smile_partner_id and smile_api_key and raw_selfie:
         sid_check, sid_raw = _smile_identity_verify(
             cni_number=cni_number,
             selfie_b64=selfie_b64,
@@ -1258,8 +1379,8 @@ def run_kyc_verification(
                 score_contribution=0,
                 label="Verification gouvernementale (ONECI / Smile Identity)",
                 detail=(
-                    "Adaptateur pret (renseignez SMILE_IDENTITY_PARTNER_ID / API_KEY ou "
-                    "convention ONECI pour l'interrogation temps reel de la base nationale)."
+                    "Adaptateur pret (renseignez ONECI_API_URL / ONECI_API_KEY ou "
+                    "SMILE_IDENTITY_PARTNER_ID / API_KEY pour la verification temps reel)."
                 ),
             )
         )

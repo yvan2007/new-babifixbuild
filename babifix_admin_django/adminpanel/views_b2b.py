@@ -65,6 +65,9 @@ def api_pro_account(request):
             contact_nom=body.get("contact_nom", ""),
             contact_telephone=body.get("contact_telephone", ""),
             contact_email=body.get("contact_email", ""),
+            solde_prepaye_fcfa=body.get("solde_prepaye_fcfa", 0),
+            mode_paiement=body.get("mode_paiement", "prepaid"),
+            whatsapp_premium_channel=body.get("whatsapp_premium_channel", ""),
         )
         status = 200 if result.get("ok") else 400
         return JsonResponse(result, status=status)
@@ -148,3 +151,24 @@ def api_pro_invoice(request):
     periode = request.GET.get("periode") or timezone.now().strftime("%Y-%m")
     result = B2BService.generate_monthly_invoice(acc, periode)
     return JsonResponse(result, status=200 if result.get("ok") else 400)
+
+
+@csrf_exempt
+@require_api_auth(["client", "admin"])
+def api_pro_topup(request):
+    """POST -> recharge le pack prepaye B2B {amount_fcfa, reference, description}."""
+    if request.method != "POST":
+        return JsonResponse({"error": "method_not_allowed"}, status=405)
+    acc = _get_account(request.api_user_id)
+    if not acc:
+        return JsonResponse({"error": "not_a_pro_account"}, status=403)
+    body = _body(request)
+    if body is None:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    res = B2BService.topup_prepaid(
+        acc,
+        body.get("amount_fcfa", 0),
+        reference=str(body.get("reference") or ""),
+        description=str(body.get("description") or ""),
+    )
+    return JsonResponse(res, status=200 if res.get("ok") else 400)

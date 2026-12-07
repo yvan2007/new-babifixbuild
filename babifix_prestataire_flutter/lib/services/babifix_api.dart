@@ -337,10 +337,42 @@ class ReservationApi {
     return j;
   }
 
-  static Future<Map<String, dynamic>> terminer(String reference) async {
+  static Future<Map<String, dynamic>> terminer(
+    String reference, {
+    String? preuveVideoUrl,
+    int? dureeSec,
+    List<String>? photosApres,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (preuveVideoUrl != null && preuveVideoUrl.isNotEmpty) {
+      payload['preuve_video_url'] = preuveVideoUrl;
+    }
+    if (dureeSec != null && dureeSec > 0) {
+      payload['duree_sec'] = dureeSec;
+    }
+    if (photosApres != null && photosApres.isNotEmpty) {
+      payload['photos_apres'] = photosApres;
+    }
     final r = await BabifixUserStore.authPost(
       '/api/prestataire/requests/$reference/terminer',
+      body: jsonEncode(payload),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> confirmEnRoute(String reference) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/requests/$reference/confirm-en-route/',
       body: jsonEncode({}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> arrivalQr(String reference) async {
+    final r = await BabifixUserStore.authGet(
+      '/api/prestataire/requests/$reference/arrival-qr/',
     );
     _ensureOk(r);
     return _decode(r);

@@ -429,6 +429,46 @@ class Provider(models.Model):
         related_name="providers_en_attente",
         help_text="Metier propose par l'artisan lors de son inscription (Option A) avant creation de la categorie",
     )
+    entretien_physique_valide = models.BooleanField(
+        default=False,
+        help_text="Entretien physique ou visio valide pour les metiers sensibles",
+    )
+    casier_date_emission = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Date d'emission du casier judiciaire (< 3 mois exige pour metiers sensibles)",
+    )
+    en_periode_probatoire = models.BooleanField(
+        default=True,
+        db_index=True,
+        help_text="Periode probatoire active sur les 5 premieres missions terminees",
+    )
+    probation_missions_validees = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Nombre de missions validees en periode probatoire (seuil defaut 5)",
+    )
+    probation_controle_requis = models.BooleanField(
+        default=False,
+        help_text="Verification chantier aleatoire planifiee par l'admin pendant la probation",
+    )
+    is_task_force_b2b = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Recrutement interne exclusif Task Force B2B (jamais par inscription libre)",
+    )
+    task_force_convention_ref = models.CharField(
+        max_length=80,
+        blank=True,
+        default="",
+        help_text="Reference de la convention interne Task Force B2B",
+    )
+    task_force_convention_signed_at = models.DateTimeField(null=True, blank=True)
+    bonus_reduction_fcfa = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Bons de parrainage ou reduction non retirables utilisables sur l'app",
+    )
 
     def save(self, *args, **kwargs):
         # is_approved doit TOUJOURS refléter statut=Valide. Avant ce correctif,
@@ -951,6 +991,68 @@ class Reservation(models.Model):
     intervention_started_at = models.DateTimeField(null=True, blank=True)
     prestation_terminee_at = models.DateTimeField(null=True, blank=True)
     client_confirme_prestation_at = models.DateTimeField(null=True, blank=True)
+    # Protocole terrain B2C : QR d'arrivee (anti-apprenti), H-45/H-30, video 10s, 48h, cash exact
+    arrival_qr_verified = models.BooleanField(
+        default=False,
+        help_text="Scan QR Code d'arrivee effectue par le client sur place (condition de garantie)",
+    )
+    arrival_qr_verified_at = models.DateTimeField(null=True, blank=True)
+    arrival_qr_token = models.CharField(
+        max_length=80,
+        blank=True,
+        default="",
+        help_text="Jeton QR anti-apprenti propre a la mission",
+    )
+    garantie_active = models.BooleanField(
+        default=False,
+        help_text="Garantie reprise gratuite active (7 a 14 jours)",
+    )
+    garantie_jours = models.PositiveSmallIntegerField(
+        default=7,
+        help_text="Duree garantie reprise gratuite (7 a 14 jours)",
+    )
+    garantie_expire_at = models.DateTimeField(null=True, blank=True)
+    garantie_annulee_motif = models.CharField(max_length=255, blank=True, default="")
+    cash_client_declared_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Montant exact saisi par le client lors du reglement especes",
+    )
+    cash_prestataire_confirmed_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Montant exact confirme recu par le prestataire en especes",
+    )
+    en_route_notified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Horodatage alerte H-45 de mise en route",
+    )
+    en_route_confirmed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Confirmation de mise en route par le prestataire",
+    )
+    reassigned_ghost_count = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Nombre de reassignations H-30 anti-fantome",
+    )
+    preuve_video_cloture_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Preuve video 10s (ou photo) obligatoire de panne resolue avant declenchement 48h",
+    )
+    preuve_video_cloture_duree_sec = models.PositiveSmallIntegerField(default=0)
+    cloture_countdown_end_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Echeance 48h apres preuve de cloture avant liberation auto du sequestre",
+    )
     # Motif d'annulation saisi par le client (stats admin + info presta).
     cancellation_reason = models.CharField(max_length=255, blank=True, default="")
     # Détail d'annulation (utilisés par CancellationService : règles de
@@ -1878,6 +1980,11 @@ def recalc_provider_rating_stats(provider: Provider) -> None:
     provider.average_rating = float(agg["avg"] or 0)
     provider.rating_count = agg["cnt"] or 0
     provider.save(update_fields=["average_rating", "rating_count"])
+    try:
+        from .services.reliability_service import ReliabilityService
+        ReliabilityService.check_auto_suspension(provider)
+    except Exception:
+        pass
 
 
 class PrestataireAvailabilitySlot(models.Model):
@@ -1975,8 +2082,44 @@ class Devis(models.Model):
     heure_fin = models.TimeField(null=True, blank=True)
 
     sous_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_fournitures = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Ligne A : pieces detachees et fournitures (0 % de commission BABIFIX)",
+    )
+    total_main_oeuvre = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Ligne B : main d'oeuvre (unique assiette de la commission BABIFIX)",
+    )
     commission_rate = models.IntegerField(
-        default=18, help_text="Commission plateforme (15-20% recommandé)"
+        default=18, help_text="Taux total plateforme sur main d'oeuvre (Standard 18 %, Silver 13 %, Gold 8 %)"
+    )
+    commission_part_pro_pct = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("12.00"),
+        help_text="Part de commission prelevee au prestataire sur la main d'oeuvre (ex: 12 %)",
+    )
+    frais_garantie_client_pct = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("6.00"),
+        help_text="Part Frais de garantie factures au client sur la main d'oeuvre (ex: 6 %)",
+    )
+    commission_pro_montant = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Montant deduit de la main d'oeuvre prestataire (ex: 12 %)",
+    )
+    frais_garantie_client_montant = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Montant Frais de garantie factures au client (ex: 6 %)",
     )
     commission_montant = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     net_prestataire = models.DecimalField(max_digits=12, decimal_places=2, default=0)
@@ -1984,9 +2127,25 @@ class Devis(models.Model):
         max_digits=12,
         decimal_places=2,
         default=0,
-        help_text="Remise commerciale accordée au client (déduite du sous-total).",
+        help_text="Remise commerciale accordée au client (déduite de la main d'œuvre en priorité).",
     )
     total_ttc = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    fournitures_mode = models.CharField(
+        max_length=24,
+        default="SEQUESTRE",
+        choices=[
+            ("SEQUESTRE", "Cantonne en sequestre client"),
+            ("QUINCAILLERIE", "Versement direct quincaillerie partenaire"),
+        ],
+    )
+    hardware_partner = models.ForeignKey(
+        "HardwarePartner",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="devis_associes",
+    )
+    fournitures_facture_url = models.CharField(max_length=500, blank=True, default="")
     # Photos jointes par le prestataire au devis (diagnostic visuel).
     photos_prestataire = models.JSONField(blank=True, default=list)
 
@@ -2051,31 +2210,72 @@ class Devis(models.Model):
             except Exception:
                 pass
 
-        if self.pk:
+        def _recompute_split_totals():
             from decimal import ROUND_HALF_UP
-            self.sous_total = sum((ligne.total for ligne in self.lignes.all()), Decimal("0"))
+            lignes = list(self.lignes.all())
+            fourn_brut = sum(
+                (l.total for l in lignes if l.type_ligne == LigneDevis.TypeLigne.FOURNITURE),
+                Decimal("0"),
+            )
+            mo_brut = sum(
+                (l.total for l in lignes if l.type_ligne != LigneDevis.TypeLigne.FOURNITURE),
+                Decimal("0"),
+            )
+            self.sous_total = fourn_brut + mo_brut
             _remise = max(Decimal("0"), min(Decimal(str(self.remise or 0)), Decimal(str(self.sous_total or 0))))
-            self.total_ttc = max(Decimal("0"), Decimal(str(self.sous_total or 0)) - _remise)
-            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            # Facon B : le client paie le prix annonce ; la commission est deduite
-            # de la part du prestataire (jamais ajoutee au client).
-            self.net_prestataire = max(Decimal("0"), self.total_ttc - self.commission_montant)
+            # Remise deduite en priorite sur la main d'oeuvre, puis sur les fournitures si besoin
+            remise_mo = min(_remise, mo_brut)
+            remise_fourn = max(Decimal("0"), _remise - remise_mo)
+            self.total_main_oeuvre = max(Decimal("0"), mo_brut - remise_mo)
+            self.total_fournitures = max(Decimal("0"), fourn_brut - remise_fourn)
+
+            total_rate = max(Decimal("0"), Decimal(str(self.commission_rate or 18)))
+            try:
+                cfg_garantie = Decimal(str(getattr(PlatformConfig.get_solo(), "frais_garantie_client_pct", 6) or 6))
+            except Exception:
+                cfg_garantie = Decimal("6")
+            # Split psychologique : ex. 6% client + 12% pro = 18% total (plafonne au taux global)
+            garantie_pct = min(total_rate, cfg_garantie) if self.total_main_oeuvre > 0 else min(total_rate, cfg_garantie)
+            pro_pct = max(Decimal("0"), total_rate - garantie_pct)
+            self.frais_garantie_client_pct = garantie_pct.quantize(Decimal("0.01"))
+            self.commission_part_pro_pct = pro_pct.quantize(Decimal("0.01"))
+
+            # Regle d'or : 0 % commission & 0 % frais garantie sur FOURNITURE (Ligne A)
+            # Seule Ligne B (total_main_oeuvre) porte la commission BABIFIX.
+            self.commission_pro_montant = (
+                self.total_main_oeuvre * pro_pct / Decimal("100")
+            ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            self.frais_garantie_client_montant = (
+                self.total_main_oeuvre * garantie_pct / Decimal("100")
+            ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            self.commission_montant = self.commission_pro_montant + self.frais_garantie_client_montant
+            self.total_ttc = self.total_fournitures + self.total_main_oeuvre + self.frais_garantie_client_montant
+            # Net prestataire : si quincaillerie directe, l'artisan ne touche que sa main d'oeuvre nette
+            fourn_pour_artisan = Decimal("0") if self.fournitures_mode == "QUINCAILLERIE" else self.total_fournitures
+            self.net_prestataire = max(Decimal("0"), self.total_main_oeuvre - self.commission_pro_montant + fourn_pour_artisan)
+
+        if self.pk and self.lignes.exists():
+            _recompute_split_totals()
 
         super().save(*args, **kwargs)
 
         if not self.pk:
             self.pk = self.id
         if self.lignes.exists():
-            from decimal import ROUND_HALF_UP
-            self.sous_total = sum((ligne.total for ligne in self.lignes.all()), Decimal("0"))
-            _remise = max(Decimal("0"), min(Decimal(str(self.remise or 0)), Decimal(str(self.sous_total or 0))))
-            self.total_ttc = max(Decimal("0"), Decimal(str(self.sous_total or 0)) - _remise)
-            self.commission_montant = (self.total_ttc * Decimal(str(self.commission_rate or 18)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            # Facon B : le client paie le prix annonce ; la commission est deduite
-            # de la part du prestataire (jamais ajoutee au client).
-            self.net_prestataire = max(Decimal("0"), self.total_ttc - self.commission_montant)
+            _recompute_split_totals()
             super().save(
-                update_fields=["sous_total", "commission_montant", "total_ttc", "net_prestataire"]
+                update_fields=[
+                    "sous_total",
+                    "total_fournitures",
+                    "total_main_oeuvre",
+                    "commission_part_pro_pct",
+                    "frais_garantie_client_pct",
+                    "commission_pro_montant",
+                    "frais_garantie_client_montant",
+                    "commission_montant",
+                    "total_ttc",
+                    "net_prestataire",
+                ]
             )
 
     def __str__(self):
@@ -2162,6 +2362,25 @@ class PlatformRevenue(models.Model):
         AUTRE = "autre", "Autre"
 
     amount_fcfa = models.DecimalField(max_digits=14, decimal_places=2)
+    commission_ht_fcfa = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Part HT de la commission BABIFIX uniquement (hors pieces et main d'oeuvre artisan)",
+    )
+    tva_taux = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("18.00"))
+    tva_collectee_fcfa = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="TVA 18 % calculee exclusivement sur la commission BABIFIX",
+    )
+    reserve_garantie_fcfa = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Dotation 2 % dediee au fonds interne de garantie reprise 7-14j",
+    )
     source = models.CharField(max_length=20, choices=Source.choices, default=Source.COMMISSION)
     reference = models.CharField(max_length=100, blank=True, default="")
     description = models.TextField(blank=True, default="")
@@ -2193,6 +2412,7 @@ class ProAccount(models.Model):
     """Compte professionnel B2B (un syndic / une entreprise gérant plusieurs sites)."""
 
     class Formule(models.TextChoices):
+        TRANQUILLITE = "tranquillite", "Pack Tranquillite (Prepaye)"  # 100 000 F/mois
         STARTER = "starter", "Starter"          # 1-5 sites
         BUSINESS = "business", "Business"        # 5-20 sites
         ENTERPRISE = "enterprise", "Enterprise"  # 20+ sites
@@ -2208,17 +2428,38 @@ class ProAccount(models.Model):
     contact_telephone = models.CharField(max_length=30, blank=True, default="")
     contact_email = models.EmailField(blank=True, default="")
     formule = models.CharField(
-        max_length=20, choices=Formule.choices, default=Formule.STARTER
+        max_length=20, choices=Formule.choices, default=Formule.TRANQUILLITE
     )
     commission_rate = models.PositiveSmallIntegerField(
-        default=10, help_text="Commission B2B en % (Starter 10, Business 8, Enterprise négociée)"
+        default=10, help_text="Commission B2B en % (Tranquillite 10, Starter 10, Business 8, Enterprise negociee)"
     )
     sla_heures = models.PositiveSmallIntegerField(
-        default=24, help_text="Délai d'intervention contractuel en heures"
+        default=4, help_text="Delai d'intervention contractuel en heures (2h a 6h B2B)"
     )
     abonnement_mensuel_fcfa = models.DecimalField(
-        max_digits=12, decimal_places=2, default=0,
-        help_text="Abonnement mensuel récurrent (SaaS B2B)",
+        max_digits=12, decimal_places=2, default=100000,
+        help_text="Forfait mensuel prepaye B2B (defaut Pack Tranquillite 100 000 FCFA/mois)",
+    )
+    solde_prepaye_fcfa = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Credit prepaye disponible (Wave Business / Virement debut de mois, zero credit 30/60j)",
+    )
+    mode_paiement = models.CharField(
+        max_length=20,
+        default="prepaid",
+        choices=[("prepaid", "Prepaye strict (0 credit)"), ("bimensuel_prepaye", "Centralise bimensuel")],
+    )
+    credit_autorise = models.BooleanField(
+        default=False,
+        help_text="Regle tresorerie B2B : False = zero credit client (30/60j interdit)",
+    )
+    whatsapp_premium_channel = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="Canal WhatsApp Business Premium dedie au gestionnaire B2B",
     )
     actif = models.BooleanField(default=True, db_index=True)
     jour_facturation = models.PositiveSmallIntegerField(
@@ -2424,6 +2665,36 @@ class PlatformConfig(models.Model):
         default=3,
         help_text="Nombre de visites suspectes qui déclenche la suspension automatique.",
     )
+    probation_missions_requises = models.PositiveSmallIntegerField(
+        default=5,
+        help_text="Nombre de missions validees requises avant fin de periode probatoire.",
+    )
+    suspension_note_moyenne_seuil = models.FloatField(
+        default=2.8,
+        help_text="Note moyenne critique sous laquelle le prestataire est suspendu automatiquement.",
+    )
+    suspension_note_min_avis = models.PositiveSmallIntegerField(
+        default=3,
+        help_text="Nombre minimum d'avis avant suspension automatique sur note critique.",
+    )
+    guarantee_reserve_pct = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("2.00"),
+        help_text="Pourcentage affecte au fonds interne de garantie reprise (2 %).",
+    )
+    tva_commission_pct = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("18.00"),
+        help_text="TVA 18 % applicable exclusivement sur la commission BABIFIX.",
+    )
+    frais_garantie_client_pct = models.PositiveSmallIntegerField(
+        default=6,
+        help_text="Part Frais de garantie factures au client sur la main d'oeuvre (ex: 6 %).",
+    )
+    gps_blur_min_m = models.PositiveSmallIntegerField(default=300)
+    gps_blur_max_m = models.PositiveSmallIntegerField(default=500)
 
     # ── Synchronisation économique & applicative dynamique (Paramètres -> Apps & Vitrine) ──
     base_commission_pct = models.PositiveSmallIntegerField(
@@ -2463,7 +2734,7 @@ class PlatformConfig(models.Model):
     )
     sos_night_start_hour = models.PositiveSmallIntegerField(default=20)
     sos_night_end_hour = models.PositiveSmallIntegerField(default=6)
-    escrow_auto_confirm_hours = models.PositiveSmallIntegerField(default=72)
+    escrow_auto_confirm_hours = models.PositiveSmallIntegerField(default=48)
     allow_cash_payments = models.BooleanField(default=True)
     allow_mobile_money_payments = models.BooleanField(default=True)
     enabled_operators_csv = models.CharField(
@@ -2554,3 +2825,126 @@ class SystemEventLog(models.Model):
 
     def __str__(self):
         return f"[{self.source}/{self.level}] {self.endpoint or self.exception_type} (x{self.occurrence_count})"
+
+
+class GuaranteeReserveEntry(models.Model):
+    """Grand livre interne de la reserve de garantie 2 % (reprises gratuites 7-14j)."""
+
+    class EntryType(models.TextChoices):
+        CREDIT = "credit", "Dotation 2 % sur mission"
+        DEBIT = "debit", "Prise en charge reprise garantie"
+
+    entry_type = models.CharField(max_length=16, choices=EntryType.choices, default=EntryType.CREDIT)
+    amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    reservation = models.ForeignKey(
+        Reservation, on_delete=models.SET_NULL, null=True, blank=True, related_name="guarantee_entries"
+    )
+    platform_revenue = models.ForeignKey(
+        PlatformRevenue, on_delete=models.SET_NULL, null=True, blank=True, related_name="guarantee_entries"
+    )
+    reference = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    note = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Reserve {self.entry_type} {self.amount_fcfa} FCFA ({self.reference})"
+
+
+class HardwarePartner(models.Model):
+    """Quincaillerie partenaire conventionnee (versement direct Ligne A sans especes artisan)."""
+
+    nom = models.CharField(max_length=160)
+    commune = models.CharField(max_length=80, blank=True, default="")
+    adresse = models.CharField(max_length=255, blank=True, default="")
+    telephone = models.CharField(max_length=32, blank=True, default="")
+    convention_ref = models.CharField(max_length=80, blank=True, default="")
+    remise_volume_pct = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    mobile_money_phone = models.CharField(max_length=32, blank=True, default="")
+    mobile_money_operator = models.CharField(max_length=20, blank=True, default="wave")
+    garantie_pieces_origine = models.BooleanField(default=True)
+    actif = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["nom"]
+
+    def __str__(self):
+        return f"{self.nom} ({self.commune})"
+
+
+class HardwareDisbursement(models.Model):
+    """Versement direct des fournitures Ligne A a une quincaillerie partenaire (0 % commission)."""
+
+    class Statut(models.TextChoices):
+        PENDING = "pending", "En attente facture"
+        PAID = "paid", "Verse au fournisseur"
+        CANCELLED = "cancelled", "Annule"
+
+    partner = models.ForeignKey(
+        HardwarePartner, on_delete=models.PROTECT, related_name="disbursements"
+    )
+    reservation = models.ForeignKey(
+        Reservation, on_delete=models.CASCADE, related_name="hardware_disbursements"
+    )
+    devis = models.ForeignKey(
+        Devis, on_delete=models.SET_NULL, null=True, blank=True, related_name="hardware_disbursements"
+    )
+    amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    facture_url = models.CharField(max_length=500, blank=True, default="")
+    facture_ref = models.CharField(max_length=80, blank=True, default="")
+    statut = models.CharField(max_length=20, choices=Statut.choices, default=Statut.PENDING)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class DeferredDemand(models.Model):
+    """Capture des besoins clients hors rayon strict 20-25 km pour ouverture de zone."""
+
+    client_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name="deferred_demands"
+    )
+    category = models.ForeignKey(
+        Category, on_delete=models.SET_NULL, null=True, blank=True, related_name="deferred_demands"
+    )
+    ville = models.CharField(max_length=100, blank=True, default="")
+    commune = models.CharField(max_length=120, blank=True, default="")
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    distance_min_km = models.FloatField(null=True, blank=True)
+    description = models.TextField(blank=True, default="")
+    contact_phone = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class ProPrepaidTransaction(models.Model):
+    """Mouvements du credit prepaye B2B (rechargement debut de mois / deduction auto intervention)."""
+
+    class TxType(models.TextChoices):
+        TOPUP = "topup", "Rechargement prepaye"
+        DEBIT = "debit", "Deduction intervention B2B"
+        REFUND = "refund", "Avoir / Ajustement"
+
+    pro_account = models.ForeignKey(
+        ProAccount, on_delete=models.CASCADE, related_name="prepaid_transactions"
+    )
+    tx_type = models.CharField(max_length=16, choices=TxType.choices)
+    amount_fcfa = models.DecimalField(max_digits=14, decimal_places=2)
+    reference = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    description = models.CharField(max_length=255, blank=True, default="")
+    reservation = models.ForeignKey(
+        Reservation, on_delete=models.SET_NULL, null=True, blank=True, related_name="pro_prepaid_txs"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]

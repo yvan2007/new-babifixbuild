@@ -252,9 +252,10 @@ class RefonteSmartTests(TestCase):
             prix_unitaire=Decimal("10000"),
         )
         devis.save()
-        self.assertEqual(devis.total_ttc, Decimal("8000"))
+        # 8 000 MO nette + 6% frais garantie client (480) = 8 480 ; net artisan = 8 000 - 12% (960) = 7 040
+        self.assertEqual(devis.total_ttc, Decimal("8480"))
         self.assertEqual(devis.commission_montant, Decimal("1440"))
-        self.assertEqual(devis.net_prestataire, Decimal("6560"))
+        self.assertEqual(devis.net_prestataire, Decimal("7040"))
 
     def test_auto_confirm_48h_releases_escrow_funds(self):
         res = Reservation.objects.create(
@@ -437,16 +438,17 @@ class RefonteSmartTests(TestCase):
         self.assertAlmostEqual(prov_bk.latitude, 7.6900, places=3)
         self.assertEqual(prov_bk.ville, "Bouaké")
 
-        # Recherche client depuis Korhogo (~204 km de Bouake) sans radius fixe -> rayon adaptatif depasse 50 km
+        # Recherche client depuis Korhogo (~204 km de Bouake) sans filtre ville -> rayon strict 25 km + capture differee
         r_search = self._get(
             "/api/client/prestataires?lat=9.458&lon=-5.629&page_size=50",
             self.cli_tok,
         )
         self.assertEqual(r_search.status_code, 200)
         data_search = r_search.json()
-        names = [it["nom"] for it in data_search["items"]]
-        self.assertIn("Electricien Bouake", names)
-        self.assertGreater(data_search.get("radius_used", 0), 50)
+        self.assertEqual(data_search["items"], [])
+        self.assertTrue(data_search.get("out_of_zone"))
+        self.assertTrue(data_search.get("deferred_capture"))
+        self.assertLessEqual(data_search.get("max_radius_km", 25), 25)
 
         # Filtre explicite par ville fonctionne meme depuis Abidjan
         r_ville = self._get(

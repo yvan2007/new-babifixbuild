@@ -4,6 +4,7 @@ import json
 
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
+from django.utils import timezone
 
 from adminpanel.auth import create_token
 from adminpanel.models import Devis, LigneDevis, Payment, Provider, Reservation, UserProfile
@@ -162,14 +163,15 @@ class FinancesKpiCashAndObsFixesTests(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         res.refresh_from_db()
         self.assertEqual(res.remise_fidelite, Decimal("500"))
-        self.assertEqual(res.montant, Decimal("9500"))
+        # 10 000 MO + 600 (6% frais garantie client) - 500 remise fidelite = 10 100
+        self.assertEqual(res.montant, Decimal("10100"))
         self.assertEqual(res.commission, Decimal("1800"))
 
         q = EscrowService.quote(res)
-        # Client paie 1800 - 500 = 1300 en ligne ; presta recoit toujours 8200 net en cash
+        # Client paie 1800 - 500 = 1300 en ligne ; presta recoit toujours 8800 net (88%) en cash
         self.assertEqual(q.amount_due, Decimal("1300"))
-        self.assertEqual(q.net_prestataire, Decimal("8200"))
-        self.assertEqual(q.cash_remainder, Decimal("8200"))
+        self.assertEqual(q.net_prestataire, Decimal("8800"))
+        self.assertEqual(q.cash_remainder, Decimal("8800"))
 
     def test_referral_pays_only_after_first_completed_booking_not_signup(self):
         ref_code = ReferralService.create_referral_code(self.pro_user).referral_code
@@ -186,16 +188,45 @@ class FinancesKpiCashAndObsFixesTests(TestCase):
         self.prov.refresh_from_db()
         self.assertEqual(self.prov.solde_fcfa, solde_before)
 
-        # Validation a la 1ere reservation terminee -> parrain +2000 wallet, filleul +1000 credit fidelite
-        paid = ReferralService.validate_first_booking_reward(filleul)
+        # Commande < 20 000 FCFA refusee pour le bonus
+        small_res = Reservation.objects.create(
+            reference="RES-REF-SMALL",
+            title="Petit depannage",
+            client="Filleul",
+            client_user=filleul,
+            prestataire=self.prov.nom,
+            assigned_provider=self.prov,
+            prestataire_user=self.pro_user,
+            montant=Decimal("12000"),
+            statut=Reservation.Status.DONE,
+            prestation_terminee_at=timezone.now(),
+        )
+        self.assertFalse(ReferralService.validate_first_booking_reward(filleul, reservation=small_res))
+
+        # Validation uniquement sur commande >= 20 000 FCFA -> bons NON retirables (jamais solde_fcfa)
+        big_res = Reservation.objects.create(
+            reference="RES-REF-20K",
+            title="Intervention clim",
+            client="Filleul",
+            client_user=filleul,
+            prestataire=self.prov.nom,
+            assigned_provider=self.prov,
+            prestataire_user=self.pro_user,
+            montant=Decimal("22000"),
+            statut=Reservation.Status.DONE,
+            prestation_terminee_at=timezone.now(),
+        )
+        paid = ReferralService.validate_first_booking_reward(filleul, reservation=big_res)
         self.assertTrue(paid)
         self.prov.refresh_from_db()
-        self.assertEqual(self.prov.solde_fcfa, solde_before + Decimal("2000"))
+        # solde_fcfa retirable reste strictement inchange ; bon non retirable credite
+        self.assertEqual(self.prov.solde_fcfa, solde_before)
+        self.assertEqual(self.prov.bonus_reduction_fcfa, Decimal("2000"))
         filleul_prof = UserProfile.objects.get(user=filleul)
         self.assertEqual(filleul_prof.fidelite_credit_fcfa, Decimal("1000"))
 
         # Idempotent : un 2e appel ne recredite pas
-        self.assertFalse(ReferralService.validate_first_booking_reward(filleul))
+        self.assertFalse(ReferralService.validate_first_booking_reward(filleul, reservation=big_res))
 
     def test_premium_calculator_supports_simulated_ca_and_comparison_schema(self):
         r = self.http.get("/api/prestataire/premium/calculator/?ca=300000", **self._auth(self.pro_tok))

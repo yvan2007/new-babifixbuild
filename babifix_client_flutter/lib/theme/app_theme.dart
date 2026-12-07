@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../babifix_design_system.dart';
 
@@ -144,6 +145,13 @@ abstract final class BabifixTheme {
         elevation: 0,
         selectedItemColor: isDark ? BabifixDesign.cyan : BabifixDesign.ciOrange,
         unselectedItemColor: muted,
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        },
       ),
     );
   }

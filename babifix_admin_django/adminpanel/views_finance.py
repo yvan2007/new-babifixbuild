@@ -195,6 +195,28 @@ def api_premium_subscribe(request):
         if tier not in PREMIUM_TIERS:
             return JsonResponse({"error": "tier_invalide", "valid": list(PREMIUM_TIERS.keys())}, status=400)
 
+        # Garde periode probatoire (5 premieres missions terminees) : pas d'acces Silver/Gold
+        if getattr(provider, "en_periode_probatoire", False):
+            from .models import PlatformConfig as _PC
+            req_m = int(getattr(_PC.get_solo(), "probation_missions_requises", 5) or 5)
+            done_cnt = max(
+                int(getattr(provider, "probation_missions_validees", 0) or 0),
+                Reservation.objects.filter(assigned_provider=provider, statut=Reservation.Status.DONE).count(),
+            )
+            if done_cnt < req_m:
+                return JsonResponse(
+                    {
+                        "error": "probation_active",
+                        "missions_terminees": done_cnt,
+                        "missions_requises": req_m,
+                        "message": (
+                            f"Periode probatoire active ({done_cnt}/{req_m} missions). "
+                            "Terminez 5 missions validees pour debloquer Pro Silver / Gold."
+                        ),
+                    },
+                    status=403,
+                )
+
         # ── Essai gratuit 7 jours (une seule fois par prestataire) ───────────
         if billing_period == "trial":
             if provider.premium_trial_used:
@@ -574,8 +596,27 @@ def api_admin_platform_revenue(request):
         )[:20]
     )
 
+    from .models import GuaranteeReserveEntry
+    rev_fiscal = PlatformRevenue.objects.filter(
+        source=PlatformRevenue.Source.COMMISSION, created_at__gte=threshold
+    ).aggregate(
+        ht=Sum("commission_ht_fcfa"),
+        tva=Sum("tva_collectee_fcfa"),
+        res=Sum("reserve_garantie_fcfa"),
+    )
+    res_credits = GuaranteeReserveEntry.objects.filter(
+        entry_type=GuaranteeReserveEntry.EntryType.CREDIT
+    ).aggregate(s=Sum("amount_fcfa"))["s"] or 0
+    res_debits = GuaranteeReserveEntry.objects.filter(
+        entry_type=GuaranteeReserveEntry.EntryType.DEBIT
+    ).aggregate(s=Sum("amount_fcfa"))["s"] or 0
+
     return JsonResponse({
         **summary,
+        "commission_ht_period_fcfa": float(rev_fiscal.get("ht") or 0),
+        "tva_commission_period_fcfa": float(rev_fiscal.get("tva") or 0),
+        "reserve_garantie_period_fcfa": float(rev_fiscal.get("res") or 0),
+        "reserve_garantie_solde_fcfa": float(Decimal(str(res_credits)) - Decimal(str(res_debits))),
         "total_providers_actifs": total_providers,
         "premium_providers": premium_providers,
         "total_wallet_providers_fcfa": float(total_wallet),
@@ -839,8 +880,13 @@ def api_client_devis_compare(request, reference):
             "heure_debut": d.heure_debut.isoformat() if d.heure_debut else None,
             "heure_fin": d.heure_fin.isoformat() if d.heure_fin else None,
             "sous_total": float(d.sous_total),
+            "total_fournitures": float(getattr(d, "total_fournitures", 0) or 0),
+            "total_main_oeuvre": float(getattr(d, "total_main_oeuvre", 0) or 0),
             "remise": float(d.remise or 0),
             "commission": float(d.commission_montant),
+            "commission_pro_montant": float(getattr(d, "commission_pro_montant", 0) or 0),
+            "frais_garantie_client_montant": float(getattr(d, "frais_garantie_client_montant", 0) or 0),
+            "fournitures_mode": getattr(d, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE",
             "total_ttc": float(d.total_ttc),
             "net_prestataire": float(d.net_prestataire),
             "note_prestataire": d.note_prestataire,

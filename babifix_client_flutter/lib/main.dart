@@ -7973,6 +7973,9 @@ class _ClientHomePageState extends State<ClientHomePage>
               fundsReleased: item['funds_released'] == true,
               serviceTitle: '${item['service_title'] ?? ''}'.trim(),
               providerName: '${item['provider_name'] ?? ''}'.trim(),
+              arrivalQrVerified: jsonBool(item['arrival_qr_verified']),
+              garantieActive: jsonBool(item['garantie_active']),
+              expectedCashFcfa: jsonDoubleNullable(item['expected_cash_fcfa']) ?? 0,
             ),
           )
           .toList();
@@ -8504,7 +8507,10 @@ class _ClientHomePageState extends State<ClientHomePage>
     }
   }
 
-  Future<bool> _declareCashPayment(ClientReservation r) async {
+  Future<bool> _declareCashPayment(
+    ClientReservation r, {
+    int? amountFcfa,
+  }) async {
     if (r.reference.isEmpty) return false;
     final token = await BabifixUserStore.ensureValidApiToken();
     if (token == null || token.isEmpty) {
@@ -8520,7 +8526,7 @@ class _ClientHomePageState extends State<ClientHomePage>
     try {
       final res = await BabifixUserStore.authPost(
         '/api/client/reservations/${Uri.encodeComponent(r.reference)}/cash-declare',
-        body: '{}',
+        body: jsonEncode(amountFcfa != null ? {'amount_fcfa': amountFcfa} : {}),
       );
       if (!mounted) return res.statusCode == 200;
       if (res.statusCode == 200) {
@@ -8552,7 +8558,17 @@ class _ClientHomePageState extends State<ClientHomePage>
     }
   }
 
+  int _parseReservationCashFallback(ClientReservation r) {
+    if (r.expectedCashFcfa > 0) return r.expectedCashFcfa.round();
+    final digits = r.amount.replaceAll(RegExp(r'[^0-9]'), '');
+    return int.tryParse(digits) ?? 0;
+  }
+
   void _showSwipeConfirmCash(ClientReservation r) {
+    final initialVal = _parseReservationCashFallback(r);
+    final amountCtl = TextEditingController(
+      text: initialVal > 0 ? '$initialVal' : '',
+    );
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -8561,7 +8577,12 @@ class _ClientHomePageState extends State<ClientHomePage>
       ),
       builder: (ctx) {
         return Padding(
-          padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.paddingOf(ctx).bottom + 20),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            12,
+            20,
+            MediaQuery.viewInsetsOf(ctx).bottom + MediaQuery.paddingOf(ctx).bottom + 20,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -8575,11 +8596,22 @@ class _ClientHomePageState extends State<ClientHomePage>
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
-              Text('Glissez le bouton pour confirmer que vous avez payé ${r.amount} en espèces au prestataire.',
+              Text(
+                'Saisissez et confirmez le montant exact remis en espèces (${initialVal > 0 ? "$initialVal FCFA" : r.amount}). Toute négociation à la baisse est bloquée.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 13, color: Colors.grey.shade600, height: 1.4),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
+              TextField(
+                controller: amountCtl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Montant exact remis (FCFA)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 20),
               BabifixSlideToConfirm(
                 label: 'Glisser : j\'ai paye en especes',
                 confirmingLabel: 'Declaration en cours...',
@@ -8587,7 +8619,16 @@ class _ClientHomePageState extends State<ClientHomePage>
                 color: const Color(0xFF059669),
                 icon: Icons.payments_rounded,
                 onConfirmed: () async {
-                  final ok = await _declareCashPayment(r);
+                  final typed = int.tryParse(amountCtl.text.replaceAll(RegExp(r'[^0-9]'), ''));
+                  if (typed == null || typed <= 0) {
+                    showBabifixToast(
+                      context,
+                      type: BabifixToastType.warning,
+                      message: 'Saisissez le montant exact en FCFA.',
+                    );
+                    return false;
+                  }
+                  final ok = await _declareCashPayment(r, amountFcfa: typed);
                   if (ok && ctx.mounted) Navigator.pop(ctx);
                   return ok;
                 },
@@ -8596,6 +8637,93 @@ class _ClientHomePageState extends State<ClientHomePage>
           ),
         );
       },
+    );
+  }
+
+  void _openVerifyArrivalQrSheet(ClientReservation r) {
+    final codeCtl = TextEditingController();
+    bool busy = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            16,
+            20,
+            MediaQuery.viewInsetsOf(ctx).bottom + MediaQuery.paddingOf(ctx).bottom + 20,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Protocole Anti-Apprenti : QR d\'arrivée',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFF59E0B)),
+                ),
+                child: const Text(
+                  'Sans scan QR conforme à l\'arrivée, la garantie de reprise 7-14 jours et l\'assurance BABIFIX sont annulées.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: codeCtl,
+                decoration: const InputDecoration(
+                  labelText: 'Code ou lien QR affiché par l\'artisan',
+                  hintText: 'Ex: 12-a1b2c3d4e5 ou /verify/pro/...',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final code = codeCtl.text.trim();
+                        if (code.isEmpty) return;
+                        setS(() => busy = true);
+                        try {
+                          final res = await BabifixUserStore.authPost(
+                            '/api/client/reservations/${Uri.encodeComponent(r.reference)}/verify-arrival-qr/',
+                            body: jsonEncode({'code': code}),
+                          );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          final j = jsonDecode(res.body) as Map<String, dynamic>;
+                          showBabifixToast(
+                            context,
+                            type: res.statusCode == 200 ? BabifixToastType.success : BabifixToastType.error,
+                            message: j['message']?.toString() ??
+                                (res.statusCode == 200
+                                    ? 'Artisan certifié présent ! Garantie activée.'
+                                    : 'QR invalide ou non conforme.'),
+                          );
+                          await _loadRemoteData();
+                        } catch (_) {
+                          if (ctx.mounted) setS(() => busy = false);
+                        }
+                      },
+                icon: const Icon(Icons.verified_user_rounded),
+                label: Text(busy ? 'Vérification...' : 'Valider l\'artisan présent'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -9782,6 +9910,21 @@ class _ClientHomePageState extends State<ClientHomePage>
           } else {
             _openPostPrestationPaySheet(r);
           }
+        },
+      ));
+    }
+    if ((r.status == 'Confirmee' ||
+            r.status == 'Confirmée' ||
+            r.status == 'En cours' ||
+            r.status == 'INTERVENTION_EN_COURS') &&
+        !r.arrivalQrVerified) {
+      actions.add(_resaActionBtn(
+        icon: Icons.qr_code_scanner_rounded,
+        label: 'Valider QR d\'arrivée (Garantie)',
+        accent: const Color(0xFF06B6D4),
+        onTap: () {
+          Navigator.pop(ctx);
+          _openVerifyArrivalQrSheet(r);
         },
       ));
     }
@@ -11639,7 +11782,7 @@ class _RadiusBannerState extends State<_RadiusBanner>
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Recherche élargie à ${widget.radiusKm.round()} km pour trouver des prestataires.',
+              'Rayon actif : ${widget.radiusKm.clamp(1, 25).round()} km (rayon strict 25 km).',
               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
             ),
           ),

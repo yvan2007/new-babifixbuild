@@ -29,8 +29,9 @@ class ReferralResult:
 
 
 class ReferralService:
-    CREDIT_PARRAIN = Decimal_int = 2000   # FCFA crédité au parrain
-    CREDIT_FILLEUL = 1000                 # FCFA crédité au filleul (1ère réservation)
+    CREDIT_PARRAIN = Decimal_int = 2000   # FCFA en bon non retirable credite au parrain
+    CREDIT_FILLEUL = 1000                 # FCFA en bon non retirable credite au filleul (1ere reservation >= 20 000 FCFA)
+    MIN_ORDER_FCFA = 20000                # Minimum de commande exige pour debloquer le bonus
     CODE_LENGTH = 8
 
     @classmethod
@@ -97,39 +98,32 @@ class ReferralService:
 
     @classmethod
     def _credit_user_reward(cls, target_user: User, amount: int, reference: str, description: str) -> None:
-        """Credite un utilisateur (wallet si prestataire, credit fidelite si client)."""
+        """Credite un utilisateur uniquement en bon de reduction non retirable (jamais cash retirable)."""
         from decimal import Decimal
-        from adminpanel.models import Provider, WalletTransaction
-
-        provider = Provider.objects.select_for_update().filter(user=target_user).first()
-        if provider:
-            if WalletTransaction.objects.filter(provider=provider, reference=reference).exists():
-                return
-            provider.solde_fcfa = (provider.solde_fcfa or Decimal("0")) + Decimal(str(amount))
-            provider.save(update_fields=["solde_fcfa"])
-            WalletTransaction.objects.create(
-                provider=provider,
-                tx_type="credit",
-                amount_fcfa=Decimal(str(amount)),
-                reference=reference,
-                description=description,
-                status="success",
-            )
-            return
+        from adminpanel.models import Provider
 
         prof, _ = UserProfile.objects.select_for_update().get_or_create(user=target_user)
         prof.fidelite_credit_fcfa = (prof.fidelite_credit_fcfa or Decimal("0")) + Decimal(str(amount))
         prof.save(update_fields=["fidelite_credit_fcfa"])
 
+        # Si l'utilisateur est aussi prestataire, on trace dans bonus_reduction_fcfa (non retirable),
+        # JAMAIS dans Provider.solde_fcfa retirable en Mobile Money.
+        provider = Provider.objects.select_for_update().filter(user=target_user).first()
+        if provider:
+            provider.bonus_reduction_fcfa = (getattr(provider, "bonus_reduction_fcfa", 0) or Decimal("0")) + Decimal(str(amount))
+            provider.save(update_fields=["bonus_reduction_fcfa"])
+
     @classmethod
     @transaction.atomic
-    def validate_first_booking_reward(cls, user: User) -> bool:
+    def validate_first_booking_reward(cls, user: User, reservation=None) -> bool:
         """
-        Credite les bonus parrainage a la 1ere prestation terminee du filleul :
-          - Parrain : CREDIT_PARRAIN (2 000 FCFA) -> wallet si pro, credit fidelite si client
-          - Filleul : CREDIT_FILLEUL (1 000 FCFA) -> wallet si pro, credit fidelite si client
-        Idempotent et strictement reserve aux utilisateurs effectivement parraines.
+        Credite les bonus parrainage (en bon de reduction non retirable) a la 1ere prestation
+        terminee >= 20 000 FCFA du filleul :
+          - Parrain : CREDIT_PARRAIN (2 000 FCFA) -> bon non retirable
+          - Filleul : CREDIT_FILLEUL (1 000 FCFA) -> bon non retirable
         """
+        from decimal import Decimal
+        from adminpanel.models import Devis, Reservation
         try:
             profile = (
                 UserProfile.objects.select_for_update()
@@ -138,6 +132,50 @@ class ReferralService:
                 .first()
             )
             if not profile or not profile.recommended_by_id or profile.referral_bonus_applied:
+                return False
+
+            # Verification du seuil minimum de commande (>= 20 000 FCFA)
+            order_obj = reservation
+            if order_obj is None:
+                order_obj = (
+                    Reservation.objects.filter(
+                        client_user=user,
+                        statut__in=[Reservation.Status.DONE, "Terminee", "DONE"],
+                    )
+                    .order_by("-prestation_terminee_at", "-id")
+                    .first()
+                )
+            if order_obj is None:
+                order_obj = (
+                    Reservation.objects.filter(
+                        prestataire_user=user,
+                        statut__in=[Reservation.Status.DONE, "Terminee", "DONE"],
+                    )
+                    .order_by("-prestation_terminee_at", "-id")
+                    .first()
+                )
+            if order_obj is None:
+                return False
+
+            # Calculer la valeur brute de la commande (avant remise fidelite)
+            latest_dev = (
+                Devis.objects.filter(reservation=order_obj, statut=Devis.Statut.ACCEPTE)
+                .order_by("-id")
+                .first()
+            )
+            gross_order = Decimal(str(getattr(latest_dev, "total_ttc", 0) or 0))
+            if gross_order <= 0:
+                gross_order = (
+                    Decimal(str(getattr(order_obj, "montant", 0) or 0))
+                    + Decimal(str(getattr(order_obj, "remise_fidelite", 0) or 0))
+                )
+            if gross_order < Decimal(str(cls.MIN_ORDER_FCFA)):
+                logger.info(
+                    "Bonus parrainage differe/refuse : commande %s = %s FCFA (< %s FCFA)",
+                    getattr(order_obj, "reference", "?"),
+                    gross_order,
+                    cls.MIN_ORDER_FCFA,
+                )
                 return False
 
             profile.referral_bonus_applied = True
@@ -149,7 +187,7 @@ class ReferralService:
                     user,
                     cls.CREDIT_FILLEUL,
                     reference=f"REFERRAL-BONUS-{user.id}",
-                    description="Bonus filleul parrainage (1ere reservation terminee)",
+                    description="Bon reduction filleul parrainage (>= 20 000 FCFA)",
                 )
             except Exception as exc:
                 logger.warning("Erreur credit bonus filleul user=%s: %s", user.id, exc)
@@ -167,12 +205,12 @@ class ReferralService:
                         parrain_user,
                         cls.CREDIT_PARRAIN,
                         reference=f"REFERRAL-{user.id}",
-                        description=f"Bonus parrainage : 1ere mission de {user.username}",
+                        description=f"Bon parrainage non retirable : commande de {user.username}",
                     )
                 except Exception as exc:
                     logger.warning("Erreur credit bonus parrain user=%s: %s", parrain_user.id, exc)
 
-            logger.info("Bonus parrainage 1ere reservation applique : filleul=%s parrain=%s", user.id, profile.recommended_by_id)
+            logger.info("Bonus parrainage bon reduction applique : filleul=%s parrain=%s", user.id, profile.recommended_by_id)
             return True
 
         except Exception:
@@ -183,16 +221,25 @@ class ReferralService:
     def get_referral_stats(cls, user: User) -> dict:
         profile = UserProfile.objects.filter(user=user).first()
         if not profile:
-            return {"code": None, "filleuls": 0, "credits_earned": 0}
+            return {
+                "code": None,
+                "filleuls": 0,
+                "credits_earned": 0,
+                "min_order_fcfa": cls.MIN_ORDER_FCFA,
+                "reward_type": "bon_reduction_non_retirable",
+            }
 
         filleuls = UserProfile.objects.filter(recommended_by=user).count()
         return {
             "code": profile.referral_code or None,
             "filleuls": filleuls,
             "credits_earned": float(profile.referral_credits_earned or 0),
+            "bon_reduction_fcfa": float(profile.fidelite_credit_fcfa or 0),
             "bonus_premiere_reservation": profile.referral_bonus_applied,
             "credit_parrain": cls.CREDIT_PARRAIN,
             "credit_filleul": cls.CREDIT_FILLEUL,
+            "min_order_fcfa": cls.MIN_ORDER_FCFA,
+            "reward_type": "bon_reduction_non_retirable",
         }
 
 

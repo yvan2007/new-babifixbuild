@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
@@ -2119,13 +2120,57 @@ class _DateField extends StatelessWidget {
         const SizedBox(height: 6),
         GestureDetector(
           onTap: () async {
-            final d = await showDatePicker(
-              context: context,
-              initialDate: value ?? DateTime.now().add(const Duration(days: 365)),
-              firstDate: DateTime.now(),
-              lastDate: DateTime(2040),
-            );
-            if (d != null) onPick(d);
+            final initD = value ?? DateTime.now().add(const Duration(days: 365));
+            final isApple = Theme.of(context).platform == TargetPlatform.iOS ||
+                Theme.of(context).platform == TargetPlatform.macOS;
+            if (isApple) {
+              DateTime temp = initD;
+              final chosen = await showModalBottomSheet<DateTime>(
+                context: context,
+                backgroundColor: card,
+                builder: (ctx) => SafeArea(
+                  top: false,
+                  child: SizedBox(
+                    height: 280,
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            CupertinoButton(
+                              child: Text('Annuler', style: TextStyle(color: muted)),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
+                            CupertinoButton(
+                              child: const Text('Valider'),
+                              onPressed: () => Navigator.pop(ctx, temp),
+                            ),
+                          ],
+                        ),
+                        Expanded(
+                          child: CupertinoDatePicker(
+                            mode: CupertinoDatePickerMode.date,
+                            initialDateTime: initD,
+                            minimumDate: DateTime.now(),
+                            maximumDate: DateTime(2040),
+                            onDateTimeChanged: (v) => temp = v,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+              if (chosen != null) onPick(chosen);
+            } else {
+              final d = await showDatePicker(
+                context: context,
+                initialDate: initD,
+                firstDate: DateTime.now(),
+                lastDate: DateTime(2040),
+              );
+              if (d != null) onPick(d);
+            }
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),

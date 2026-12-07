@@ -145,7 +145,8 @@ class DisputeMoneyTests(_MoneyBase):
         self.assertEqual(out.get("action"), "release")
         self.prov.refresh_from_db()
         res.refresh_from_db()
-        self.assertEqual(self.prov.solde_fcfa, Decimal("8200"))
+        # Split 12% pro + 6% frais client : artisan recoit 88% (8800 FCFA sur 10 000 MO)
+        self.assertEqual(self.prov.solde_fcfa, Decimal("8800"))
         self.assertFalse(res.dispute_ouverte)
 
     def test_resolve_refund_blocks_provider(self):

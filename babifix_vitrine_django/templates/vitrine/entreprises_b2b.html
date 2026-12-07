@@ -1,0 +1,63 @@
+{% extends 'vitrine/base.html' %}
+{% load static %}
+
+{% block title %}BABIFIX B2B · Task Force Résidences, Hôtels &amp; Agences Immobilières{% endblock %}
+
+{% block head_meta %}
+  <meta name="description" content="Maintenance préventive et dépannage express 2h à 6h pour résidences meublées, hôtels et agences immobilières à Abidjan, Cocody et Grand-Bassam. Pack Tranquillité prépayé dès 100 000 FCFA/mois.">
+{% endblock %}
+
+{% block content %}
+<section class="bx-sub-hero">
+  <div class="container">
+    <span class="bx-pill">Task Force B2B · Circuit Fermé</span>
+    <h1 class="bx-sub-title" style="margin-top:14px;">Zéro chambre bloquée.<br>Dépannage garanti en 2h à 6h.</h1>
+    <p class="bx-sub-lead" style="max-width:680px;">
+      Conçu pour les résidences meublées, hôtels et syndics de Cocody, Plateau et Grand-Bassam : une brigade dédiée d'artisans sélectionnés en interne (climatisation, plomberie, électricité), opérée en forfait mensuel prépayé.
+    </p>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px;">
+      <a class="bx-btn bx-btn-primary" href="{{ whatsapp_url|default:'https://wa.me/2250700000000' }}" target="_blank" rel="noopener">Activer le Pack Tranquillité (WhatsApp B2B)</a>
+      <a class="bx-btn bx-btn-outline" href="{% url 'vitrine-home' %}#contact">Demander une convention B2B</a>
+    </div>
+  </div>
+</section>
+
+<section style="padding:56px 0;">
+  <div class="container">
+    <div class="bx-grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px;">
+      <article class="why-card" style="background:var(--bx-surface);border:1px solid var(--bx-border);border-radius:16px;padding:24px;">
+        <span class="bx-pill">Offre Phare · Prépayé</span>
+        <h2 style="margin-top:12px;font-size:22px;">Pack Tranquillité · 100 000 FCFA / mois</h2>
+        <p style="color:var(--bx-muted);margin-top:8px;">Crédit mensuel prépayé en début de mois par virement bancaire ou Wave Business (zéro crédit 30/60 jours). Déduction automatique de chaque intervention (main-d'œuvre + pièces d'origine).</p>
+        <ul style="margin-top:14px;padding-left:18px;line-height:1.6;">
+          <li>SLA prioritaire : intervention garantie de 2h à 6h</li>
+          <li>Canal d'alerte WhatsApp Business Premium &amp; portail B2B</li>
+          <li>Rapport mensuel consolidé + facture officielle DGI (TVA 18 % sur commission)</li>
+        </ul>
+      </article>
+
+      <article class="why-card" style="background:var(--bx-surface);border:1px solid var(--bx-border);border-radius:16px;padding:24px;">
+        <span class="bx-pill">Recrutement Sélectif</span>
+        <h2 style="margin-top:12px;font-size:22px;">Task Force B2B Isolée</h2>
+        <p style="color:var(--bx-muted);margin-top:8px;">Aucune inscription libre des prestataires : nos équipes opérationnelles sélectionnent exclusivement les meilleurs artisans notés du réseau B2C, sous convention interne stricte.</p>
+        <ul style="margin-top:14px;padding-left:18px;line-height:1.6;">
+          <li>Assignation manuelle ciblée par les Ops BABIFIX</li>
+          <li>Scan QR d'arrivée &amp; preuve vidéo 10 secondes systématiques</li>
+          <li>Garantie de reprise gratuite 7 à 14 jours</li>
+        </ul>
+      </article>
+
+      <article class="why-card" style="background:var(--bx-surface);border:1px solid var(--bx-border);border-radius:16px;padding:24px;">
+        <span class="bx-pill">Pièces d'Origine</span>
+        <h2 style="margin-top:12px;font-size:22px;">Quincailleries Partenaires</h2>
+        <p style="color:var(--bx-muted);margin-top:8px;">Paiement direct aux quincailleries conventionnées sur présentation de facture : 0 % de commission sur les pièces, zéro espèces manipulées, traçabilité comptable totale.</p>
+        <ul style="margin-top:14px;padding-left:18px;line-height:1.6;">
+          <li>Remises négociées sur volume pour vos immeubles</li>
+          <li>Starter (25k/mois), Business (75k/mois) et Enterprise sur mesure disponibles</li>
+          <li>Audit mensuel par immeuble / villa</li>
+        </ul>
+      </article>
+    </div>
+  </div>
+</section>
+{% endblock %}

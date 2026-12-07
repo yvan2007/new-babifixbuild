@@ -78,7 +78,12 @@ class _Base(TestCase):
             assigned_provider=self.prov,
         )
 
-    def _make_devis(self, sous_total: Decimal, accepted: bool = True) -> Devis:
+    def _make_devis(
+        self,
+        sous_total: Decimal,
+        accepted: bool = True,
+        type_ligne: str = "MAIN_OEUVRE",
+    ) -> Devis:
         d = Devis.objects.create(
             reservation=self.res,
             prestataire=self.prov,
@@ -88,7 +93,7 @@ class _Base(TestCase):
         )
         LigneDevis.objects.create(
             devis=d,
-            type_ligne="FOURNITURE",
+            type_ligne=type_ligne,
             description="X",
             quantite=Decimal("1"),
             prix_unitaire=sous_total,
@@ -105,17 +110,47 @@ class _Base(TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Phase A : formule devis
+# Phase A : formule devis scinde (Ligne A 0% / Ligne B commission + split 12%+6%)
 # ---------------------------------------------------------------------------
 class DevisFormulaTest(_Base):
-    def test_total_ttc_equals_sous_total(self):
-        d = self._make_devis(Decimal("20000"))
-        self.assertEqual(d.total_ttc, Decimal("20000.00"))
+    def test_total_ttc_equals_sous_total_plus_frais_garantie_client(self):
+        d = self._make_devis(Decimal("20000"), type_ligne="MAIN_OEUVRE")
+        # 20 000 MO + 6% frais de garantie client (1 200) = 21 200
+        self.assertEqual(d.total_main_oeuvre, Decimal("20000.00"))
+        self.assertEqual(d.total_fournitures, Decimal("0.00"))
+        self.assertEqual(d.frais_garantie_client_montant, Decimal("1200.00"))
+        self.assertEqual(d.total_ttc, Decimal("21200.00"))
 
-    def test_net_prestataire_is_82pct(self):
-        d = self._make_devis(Decimal("20000"))
-        self.assertEqual(d.net_prestataire, Decimal("16400.00"))
+    def test_net_prestataire_is_88pct_main_oeuvre_avec_split_12_6(self):
+        d = self._make_devis(Decimal("20000"), type_ligne="MAIN_OEUVRE")
+        # Split psychologique : 12% preleve artisan (2 400) + 6% client (1 200) = 3 600 (18%)
+        self.assertEqual(d.commission_pro_montant, Decimal("2400.00"))
+        self.assertEqual(d.frais_garantie_client_montant, Decimal("1200.00"))
         self.assertEqual(d.commission_montant, Decimal("3600.00"))
+        self.assertEqual(d.net_prestataire, Decimal("17600.00"))
+
+    def test_fourniture_ligne_a_zero_commission(self):
+        d = Devis.objects.create(
+            reservation=self.res,
+            prestataire=self.prov,
+            diagnostic="Mixte pieces + MO",
+            commission_rate=18,
+            statut=Devis.Statut.ENVOYE,
+        )
+        LigneDevis.objects.create(
+            devis=d, type_ligne="FOURNITURE", description="Compresseur", quantite=1, prix_unitaire=Decimal("10000")
+        )
+        LigneDevis.objects.create(
+            devis=d, type_ligne="MAIN_OEUVRE", description="Pose", quantite=1, prix_unitaire=Decimal("20000")
+        )
+        d.save()
+        d.refresh_from_db()
+        # 0% sur 10 000 de pieces ! Commission uniquement sur 20 000 MO (2400 pro + 1200 client = 3600)
+        self.assertEqual(d.total_fournitures, Decimal("10000.00"))
+        self.assertEqual(d.total_main_oeuvre, Decimal("20000.00"))
+        self.assertEqual(d.commission_montant, Decimal("3600.00"))
+        self.assertEqual(d.total_ttc, Decimal("31200.00"))
+        self.assertEqual(d.net_prestataire, Decimal("27600.00"))
 
 
 # ---------------------------------------------------------------------------
@@ -127,18 +162,18 @@ class EscrowMobileTest(_Base):
         self.res.payment_type = Reservation.PaymentType.MOBILE_MONEY
         self.res.save()
 
-        # 1. Quote (phase 1 : acompte 30 %)
+        # 1. Quote (phase 1 : acompte 30 % de 21 200 = 6 360)
         q = EscrowService.quote(self.res)
         self.assertIn(q.strategy, ("MOBILE_FULL", "MOBILE_DEPOSIT"))
-        self.assertIn(q.amount_due, (Decimal("20000"), Decimal("6000")))
+        self.assertIn(q.amount_due, (Decimal("21200"), Decimal("6360")))
         self.assertEqual(q.cash_remainder, Decimal("0"))
 
-        # 2. Paiement reçu
+        # 2. Paiement reçu (total client = 21 200)
         p = Payment.objects.create(
             reference="P-MOB",
             client="C",
             prestataire="P",
-            montant="20000",
+            montant="21200",
             commission="0",
             etat=Payment.State.COMPLETE,
             reservation=self.res,
@@ -154,19 +189,18 @@ class EscrowMobileTest(_Base):
             0,
         )
 
-        # 3. Confirmation client → release
+        # 3. Confirmation client → release (17 600 au presta, 3 600 a BABIFIX dont TVA 18% & reserve 2%)
         self.res.client_confirme_prestation_at = timezone.now()
         self.res.save()
         r = EscrowService.release_funds(self.res)
         self.prov.refresh_from_db()
-        self.assertEqual(r["released_to_provider"], 16400.0)
+        self.assertEqual(r["released_to_provider"], 17600.0)
         self.assertEqual(r["platform_revenue"], 3600.0)
-        self.assertEqual(self.prov.solde_fcfa, Decimal("16400"))
-        total_pr = sum(
-            p.amount_fcfa
-            for p in PlatformRevenue.objects.filter(reference=self.res.reference)
-        )
-        self.assertEqual(total_pr, Decimal("3600"))
+        self.assertEqual(self.prov.solde_fcfa, Decimal("17600"))
+        pr = PlatformRevenue.objects.filter(reference=self.res.reference).first()
+        self.assertEqual(pr.amount_fcfa, Decimal("3600"))
+        self.assertGreater(pr.tva_collectee_fcfa, Decimal("0"))
+        self.assertEqual(pr.reserve_garantie_fcfa, Decimal("400"))  # 2% de 20 000 MO
 
     def test_release_is_idempotent(self):
         d = self._make_devis(Decimal("20000"))
@@ -175,7 +209,7 @@ class EscrowMobileTest(_Base):
             reference="P-IDEM",
             client="C",
             prestataire="P",
-            montant="20000",
+            montant="21200",
             commission="0",
             etat=Payment.State.COMPLETE,
             reservation=self.res,
@@ -202,7 +236,7 @@ class EscrowCashTest(_Base):
         q = EscrowService.quote(self.res)
         self.assertEqual(q.strategy, "CASH_COMMISSION_ONLY")
         self.assertEqual(q.amount_due, Decimal("3600"))
-        self.assertEqual(q.cash_remainder, Decimal("16400"))
+        self.assertEqual(q.cash_remainder, Decimal("17600"))
 
         p = Payment.objects.create(
             reference="P-CASH",
@@ -507,7 +541,8 @@ class PremiumTierTest(_Base):
         d.refresh_from_db()
         self.assertEqual(d.commission_rate, 13)
         self.assertEqual(d.commission_montant, Decimal("2600.00"))
-        self.assertEqual(d.net_prestataire, Decimal("17400.00"))
+        # Silver 13% = 7% artisan (1400) + 6% frais garantie client (1200) -> net artisan 18 600
+        self.assertEqual(d.net_prestataire, Decimal("18600.00"))
 
     def test_gold_reduces_commission(self):
         self.prov.is_premium = True
@@ -560,7 +595,7 @@ class TimeoutsTest(_Base):
         self._make_devis(Decimal("20000"))
         self.res.payment_type = Reservation.PaymentType.MOBILE_MONEY
         self.res.acompte_valide = True
-        self.res.montant_verse = Decimal("20000")
+        self.res.montant_verse = Decimal("21200")
         self.res.statut = "Terminee"
         self.res.prestation_terminee_at = timezone.now() - timedelta(days=10)
         self.res.save()
@@ -569,6 +604,6 @@ class TimeoutsTest(_Base):
         self.res.refresh_from_db()
         self.assertIsNotNone(self.res.client_confirme_prestation_at)
         self.assertEqual(self.res.statut, Reservation.Status.CONFIRMED)
-        # Wallet presta crédité
+        # Wallet presta crédité (net 88% sur main d'oeuvre)
         self.prov.refresh_from_db()
-        self.assertEqual(self.prov.solde_fcfa, Decimal("16400"))
+        self.assertEqual(self.prov.solde_fcfa, Decimal("17600"))

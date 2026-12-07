@@ -894,12 +894,19 @@ class _CreateDevisScreenState extends State<CreateDevisScreen> {
   }
 
   Widget _buildTotalSection() {
-    // Façon B : le client paie le prix annoncé (sous-total). La commission BABIFIX
-    // (~18 %, taux indicatif) est déduite de la part du prestataire ; le net est
-    // ce que le prestataire perçoit réellement après la prestation.
-    final commission = _sousTotal * _commissionRate;
-    final net = _sousTotal - commission;
-    final pct = (_commissionRate * 100).round();
+    // Regle d'or Devis Scinde : 0% commission sur FOURNITURE (Ligne A),
+    // commission split sur MAIN_OEUVRE (Ligne B : 6% frais garantie client + reste part pro).
+    final fournitures = _lignes
+        .where((l) => l.type == 'FOURNITURE')
+        .fold<double>(0, (s, l) => s + l.total);
+    final mainOeuvre = (_sousTotal - fournitures).clamp(0.0, double.infinity);
+    final commPct = (_commissionRate * 100).round();
+    final clientPct = mainOeuvre > 0 ? 6 : 0;
+    final proPct = (commPct > 6) ? (commPct - 6) : 0;
+    final fraisGarantieClient = mainOeuvre * clientPct / 100.0;
+    final commissionPro = mainOeuvre * proPct / 100.0;
+    final net = fournitures + (mainOeuvre - commissionPro);
+    final totalClient = fournitures + mainOeuvre + fraisGarantieClient;
     final advisory = _devisCoherenceWarning();
 
     return Container(
@@ -945,15 +952,39 @@ class _CreateDevisScreenState extends State<CreateDevisScreen> {
                 ),
               ),
             ],
+            if (fournitures > 0) ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Flexible(
+                    child: Text(
+                      'Ligne A · Pièces & Fournitures (0%)',
+                      style: TextStyle(color: BabifixDesign.textMutedDark),
+                    ),
+                  ),
+                  Text(
+                    '${fournitures.toStringAsFixed(0)} FCFA',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: BabifixDesign.tabularFigures,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Prix pour le client',
-                  style: TextStyle(color: BabifixDesign.textMutedDark),
+                const Flexible(
+                  child: Text(
+                    'Ligne B · Main d\'œuvre',
+                    style: TextStyle(color: BabifixDesign.textMutedDark),
+                  ),
                 ),
                 Text(
-                  '${_sousTotal.toStringAsFixed(0)} FCFA',
+                  '${mainOeuvre.toStringAsFixed(0)} FCFA',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w600,
@@ -962,16 +993,38 @@ class _CreateDevisScreenState extends State<CreateDevisScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Commission BABIFIX ($pct%)',
-                  style: const TextStyle(color: BabifixDesign.textMutedDark),
+                Flexible(
+                  child: Text(
+                    'Part artisan ($proPct% sur M.O.)',
+                    style: const TextStyle(color: BabifixDesign.textMutedDark),
+                  ),
                 ),
                 Text(
-                  '- ${commission.toStringAsFixed(0)} FCFA',
+                  '- ${commissionPro.toStringAsFixed(0)} FCFA',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: BabifixDesign.tabularFigures,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Flexible(
+                  child: Text(
+                    'Total TTC client (incl. 6% garantie)',
+                    style: TextStyle(color: BabifixDesign.textMutedDark, fontSize: 12),
+                  ),
+                ),
+                Text(
+                  '${totalClient.toStringAsFixed(0)} FCFA',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w600,
@@ -987,21 +1040,29 @@ class _CreateDevisScreenState extends State<CreateDevisScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Vous recevrez (net)',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16,
+                const Flexible(
+                  child: Text(
+                    'Vous recevrez (net)',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                    ),
                   ),
                 ),
-                Text(
-                  '${net.toStringAsFixed(0)} FCFA',
-                  style: const TextStyle(
-                    color: BabifixDesign.cyan,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 19,
-                    fontFeatures: BabifixDesign.tabularFigures,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '${net.toStringAsFixed(0)} FCFA',
+                      style: const TextStyle(
+                        color: BabifixDesign.cyan,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 19,
+                        fontFeatures: BabifixDesign.tabularFigures,
+                      ),
+                    ),
                   ),
                 ),
               ],

@@ -1132,15 +1132,16 @@ class _DevisDetailScreenState extends State<DevisDetailScreen> {
   }
 
   Widget _buildTotal(Map<String, dynamic> devis) {
-    // Le client paie le total TTC (= somme des lignes). La commission BABIFIX
-    // est prelevee cote prestataire : on ne l'affiche PAS au client pour ne
-    // pas laisser croire qu'elle s'ajoute a ce qu'il doit regler.
     final total = (devis['total_ttc'] as num?) ??
         (devis['sous_total'] as num?) ??
         0;
+    final fournitures = (devis['total_fournitures'] as num?) ?? 0;
+    final mainOeuvre = (devis['total_main_oeuvre'] as num?) ?? 0;
+    final fraisGarantie = (devis['frais_garantie_client_montant'] as num?) ?? 0;
+    final hasSplit = fournitures > 0 || fraisGarantie > 0 || mainOeuvre > 0;
 
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: const Color(0xFF0E223A),
         borderRadius: BorderRadius.circular(20),
@@ -1149,32 +1150,81 @@ class _DevisDetailScreenState extends State<DevisDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (hasSplit) ...[
+            if (fournitures > 0)
+              _splitRow('Ligne A · Pieces & Fournitures (0% comm.)', _formatMontant(fournitures)),
+            if (mainOeuvre > 0)
+              _splitRow('Ligne B · Main d\'oeuvre', _formatMontant(mainOeuvre)),
+            if (fraisGarantie > 0)
+              _splitRow('Frais de garantie (7-14 jours)', _formatMontant(fraisGarantie)),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Divider(color: Color(0x26FFFFFF), height: 1),
+            ),
+          ],
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              const Text(
-                'Total a payer',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
+              const Flexible(
+                child: Text(
+                  'Total a payer',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
                 ),
               ),
-              Text(
-                _formatMontant(total),
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.white,
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    _formatMontant(total),
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           const Text(
-            'Prix total tout compris. Paiement protege jusqu\'a la fin du travail.',
+            'Pieces sans commission BABIFIX. Garantie reprise 7-14 jours incluse apres scan QR.',
             style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8), height: 1.35),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _splitRow(String label, String val) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFFCBD5E1)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            val,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
           ),
         ],
       ),

@@ -253,6 +253,9 @@ class ClientReservation {
     this.cautionPayee = false,
     this.canPayCaution = false,
     this.visiteEffectuee = false,
+    this.arrivalQrVerified = false,
+    this.garantieActive = false,
+    this.expectedCashFcfa = 0,
   });
 
   final String title;
@@ -322,6 +325,9 @@ class ClientReservation {
   /// Intitulé de la prestation + nom du prestataire (affichés sur la carte).
   final String serviceTitle;
   final String providerName;
+  final bool arrivalQrVerified;
+  final bool garantieActive;
+  final double expectedCashFcfa;
 }
 
 class ClientActualiteItem {

@@ -68,7 +68,7 @@ class BabifixMiniMap extends StatelessWidget {
                 circles: [
                   CircleMarker(
                     point: point,
-                    radius: 650,
+                    radius: 400,
                     useRadiusInMeter: true,
                     color: const Color(0xFFB45309).withValues(alpha: 0.16),
                     borderColor: const Color(0xFFB45309),

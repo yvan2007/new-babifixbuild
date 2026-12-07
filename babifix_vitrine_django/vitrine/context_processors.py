@@ -7,10 +7,17 @@ from .public_api import fetch_admin_public_categories, fetch_admin_public_config
 
 def site_globals(request):
     """Variables disponibles dans tous les templates vitrine (avec config & categories mises en cache)."""
-    raw_phone = os.getenv("BABIFIX_SUPPORT_PHONE", "").strip()
-    raw_wa = os.getenv("BABIFIX_WHATSAPP_NUMBER", "").strip().lstrip("+").replace(" ", "")
+    platform_cfg = fetch_admin_public_config()
+    support_cfg = platform_cfg.get("support") if isinstance(platform_cfg, dict) and isinstance(platform_cfg.get("support"), dict) else {}
+    raw_phone = (os.getenv("BABIFIX_SUPPORT_PHONE", "") or support_cfg.get("phone") or "").strip()
+    raw_wa = (
+        os.getenv("BABIFIX_WHATSAPP_NUMBER", "")
+        or support_cfg.get("whatsapp")
+        or raw_phone
+        or "2250700000000"
+    ).strip().lstrip("+").replace(" ", "")
     whatsapp_url = (
-        f"https://wa.me/{raw_wa}?text=Bonjour%20BABIFIX%2C%20j%27ai%20une%20question."
+        f"https://wa.me/{raw_wa}?text=Bonjour%20BABIFIX%2C%20j%27ai%20besoin%20d%27un%20depannage%20express."
         if raw_wa
         else ""
     )

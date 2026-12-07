@@ -197,15 +197,13 @@ class ReliabilityService:
 
     @classmethod
     def check_auto_suspension(cls, provider) -> bool:
-        """Suspend AUTOMATIQUEMENT un prestataire dont la fiabilité s'effondre ou
-        qui accumule des visites suspectes. Bloque la connexion (user.is_active)
-        et le retrait des demandes. Réactivation = manuelle par l'admin.
-        Idempotent. Retourne True si une nouvelle suspension a été posée.
+        """Suspend AUTOMATIQUEMENT un prestataire dont la fiabilite ou la note moyenne
+        chute sous le seuil critique, ou qui accumule des alertes fantomes/suspectes.
         """
         try:
             if not provider:
                 return False
-            from adminpanel.models import Provider, Reservation
+            from adminpanel.models import AdminAuditLog, Notification, Provider, Reservation
 
             if provider.statut == Provider.Status.SUSPENDED:
                 return False
@@ -213,33 +211,62 @@ class ReliabilityService:
             if cfg is not None and not getattr(cfg, "auto_suspension_actif", True):
                 return False
             seuil = int(getattr(cfg, "suspension_score_seuil", 20) or 20) if cfg else 20
-            max_susp = (
-                int(getattr(cfg, "suspension_visites_suspectes", 3) or 3) if cfg else 3
-            )
+            max_susp = int(getattr(cfg, "suspension_visites_suspectes", 3) or 3) if cfg else 3
+            note_seuil = float(getattr(cfg, "suspension_note_moyenne_seuil", 2.8) or 2.8) if cfg else 2.8
+            min_avis = int(getattr(cfg, "suspension_note_min_avis", 3) or 3) if cfg else 3
+
             score = int(getattr(provider, "fiabilite_score", 100) or 100)
             nb_susp = Reservation.objects.filter(
                 assigned_provider=provider, visite_suspecte=True
             ).count()
+            avg_rating = float(getattr(provider, "average_rating", 0.0) or 0.0)
+            rating_cnt = int(getattr(provider, "rating_count", 0) or 0)
+            low_rating_trigger = (rating_cnt >= min_avis and avg_rating < note_seuil)
 
-            if score >= seuil and nb_susp < max_susp:
+            if score >= seuil and nb_susp < max_susp and not low_rating_trigger:
                 return False
 
+            reasons = []
+            if low_rating_trigger:
+                reasons.append(f"note moyenne critique ({avg_rating:.1f}/5 sur {rating_cnt} avis < {note_seuil})")
+            if score < seuil:
+                reasons.append(f"fiabilite trop basse ({score}/100 < {seuil})")
+            if nb_susp >= max_susp:
+                reasons.append(f"alertes contournement repetees ({nb_susp})")
+
             provider.statut = Provider.Status.SUSPENDED
+            provider.is_approved = False
             provider.refusal_reason = (
-                "Compte suspendu automatiquement : contournements repetes ou "
-                "fiabilite trop basse. Contactez l'administrateur pour reactiver."
-            )
-            provider.save(update_fields=["statut", "refusal_reason"])
-            # Bloque la connexion : le login verifie user.is_active.
+                "Compte suspendu automatiquement : " + ", ".join(reasons) + ". Contactez l'administrateur pour reactiver."
+            )[:500]
+            provider.save(update_fields=["statut", "is_approved", "refusal_reason"])
             if getattr(provider, "user_id", None):
                 from django.contrib.auth.models import User
 
                 User.objects.filter(pk=provider.user_id).update(is_active=False)
+            Notification.objects.create(
+                title=f"Suspension auto prestataire : {provider.nom}",
+                body=provider.refusal_reason,
+                notif_type=Notification.NotifType.VALIDATION,
+                reference=f"PROV-SUSP-{provider.id}",
+            )
+            AdminAuditLog.objects.create(
+                action=AdminAuditLog.ActionType.PROVIDER_SUSPENDED,
+                target_type="Provider",
+                target_id=provider.id,
+                target_label=provider.nom,
+                details={
+                    "auto": True,
+                    "score": score,
+                    "nb_susp": nb_susp,
+                    "average_rating": avg_rating,
+                    "rating_count": rating_cnt,
+                    "reason": provider.refusal_reason,
+                },
+            )
             logger.warning(
-                "AUTO-SUSPENSION presta #%s (score=%s, visites_suspectes=%s)",
-                provider.pk,
-                score,
-                nb_susp,
+                "AUTO-SUSPENSION presta #%s (score=%s, susp=%s, avg=%.2f, cnt=%s)",
+                provider.pk, score, nb_susp, avg_rating, rating_cnt,
             )
             return True
         except Exception:

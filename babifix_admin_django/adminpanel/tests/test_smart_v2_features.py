@@ -344,8 +344,52 @@ class SmartV2FeaturesTests(TestCase):
         self.assertFalse(prof.get("show_fournitures"))
         self.assertTrue(len(d.get("quick_templates") or []) >= 2)
 
-    # 4. Standard active quote quota = 5
+    # 4. Periode probatoire = quota 2 et blocage Silver/Gold, puis Standard active quote quota = 5
+    def test_probation_restricts_devis_quota_and_premium(self):
+        # Prestataire neuf en periode probatoire (en_periode_probatoire=True) : max 2 devis actifs et 403 sur Silver/Gold
+        for i in range(1, 3):
+            res = self._make_reservation(f"RES-PROB-{i}")
+            r = self.http.post(
+                f"/api/prestataire/requests/{res.reference}/devis",
+                data=json.dumps({
+                    "diagnostic": f"Devis probation #{i}",
+                    "lignes": [
+                        {"type_ligne": "MAIN_OEUVRE", "description": "Intervention", "quantite": 1, "prix_unitaire": 12000}
+                    ],
+                }),
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {self.tok_pro}",
+            )
+            self.assertEqual(r.status_code, 200, msg=r.content.decode())
+
+        res3 = self._make_reservation("RES-PROB-3")
+        r3 = self.http.post(
+            f"/api/prestataire/requests/{res3.reference}/devis",
+            data=json.dumps({
+                "diagnostic": "Devis probation #3",
+                "lignes": [
+                    {"type_ligne": "MAIN_OEUVRE", "description": "Intervention", "quantite": 1, "prix_unitaire": 12000}
+                ],
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.tok_pro}",
+        )
+        self.assertEqual(r3.status_code, 403)
+        self.assertEqual(r3.json().get("error"), "devis_quota_reached")
+
+        r_sub = self.http.post(
+            "/api/prestataire/premium/subscribe/",
+            data=json.dumps({"tier": "silver", "billing_period": "monthly"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.tok_pro}",
+        )
+        self.assertEqual(r_sub.status_code, 403)
+        self.assertEqual(r_sub.json().get("error"), "probation_active")
+
     def test_standard_active_devis_quota_is_five(self):
+        self.p_pro.en_periode_probatoire = False
+        self.p_pro.probation_missions_validees = 5
+        self.p_pro.save(update_fields=["en_periode_probatoire", "probation_missions_validees"])
         for i in range(1, 6):
             res = self._make_reservation(f"RES-Q-{i}")
             r = self.http.post(

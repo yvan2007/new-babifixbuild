@@ -1,30 +1,29 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import '../../babifix_design_system.dart';
 
-/// Transition de page BABIFIX rapide et fluide (courbe out-cubic, sans saccade).
+/// Transition de page BABIFIX native iOS/Android avec retour par glissement lateral.
 Route<T> babifixRoute<T>(WidgetBuilder builder) {
-  return PageRouteBuilder<T>(
-    pageBuilder: (ctx, _, __) => builder(ctx),
-    transitionDuration: BabifixDesign.durationStandard,
-    reverseTransitionDuration: const Duration(milliseconds: 210),
-    transitionsBuilder: (ctx, animation, secondary, child) {
-      final reduce = MediaQuery.maybeDisableAnimationsOf(ctx) ?? false;
-      if (reduce) return child;
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: BabifixDesign.curveOut,
-        reverseCurve: Curves.easeInCubic,
-      );
-      return FadeTransition(
-        opacity: curved,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 0.03),
-            end: Offset.zero,
-          ).animate(curved),
-          child: child,
-        ),
-      );
-    },
-  );
+  return _AdaptiveCupertinoRoute<T>(builder: builder);
+}
+
+class _AdaptiveCupertinoRoute<T> extends CupertinoPageRoute<T> {
+  _AdaptiveCupertinoRoute({required super.builder});
+
+  @override
+  Duration get transitionDuration {
+    return const Duration(milliseconds: 280);
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      return child;
+    }
+    return super.buildTransitions(context, animation, secondaryAnimation, child);
+  }
 }

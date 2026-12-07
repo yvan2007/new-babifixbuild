@@ -413,6 +413,10 @@ class DevisCardWidget extends StatelessWidget {
         commissionMontant: devis.commissionMontant,
         totalTtc: devis.totalTtc,
         netPrestataire: devis.netPrestataire,
+        totalFournitures: devis.totalFournitures,
+        totalMainOeuvre: devis.totalMainOeuvre,
+        fraisGarantieClient: devis.fraisGarantieClientMontant,
+        commissionProMontant: devis.commissionProMontant,
         compact: compact,
         lightCard: !isDark,
       ),
@@ -444,15 +448,12 @@ class MoneyBreakdownWidget extends StatelessWidget {
   final double commissionMontant;
   final double totalTtc;
   final double netPrestataire;
+  final double totalFournitures;
+  final double totalMainOeuvre;
+  final double fraisGarantieClient;
+  final double commissionProMontant;
   final bool compact;
   final bool showProviderNet;
-  // Par défaut "Total à payer" : correct pour un résumé de devis (ce que le
-  // client paiera AU TOTAL). Sur un écran de paiement en escrow Mobile Money,
-  // seul un ACOMPTE (30 %) est dû immédiatement — afficher "Total à payer"
-  // en gros et en gras juste à côté du montant réellement demandé induisait
-  // en erreur (« on me dit 18 % » : le client lisait la commission comme le
-  // montant dû, sans réaliser que "Total à payer" = devis complet, pas
-  // l'acompte). Passer un libellé différent (ex. "Total du devis") dans ce cas.
   final String totalLabel;
   final bool lightCard;
 
@@ -464,6 +465,10 @@ class MoneyBreakdownWidget extends StatelessWidget {
     required this.commissionMontant,
     required this.totalTtc,
     required this.netPrestataire,
+    this.totalFournitures = 0,
+    this.totalMainOeuvre = 0,
+    this.fraisGarantieClient = 0,
+    this.commissionProMontant = 0,
     this.compact = false,
     this.showProviderNet = false,
     this.totalLabel = 'Total à payer',
@@ -483,6 +488,7 @@ class MoneyBreakdownWidget extends StatelessWidget {
         ? const Color(0xFFE2E8F0)
         : Colors.white.withValues(alpha: 0.14);
     final totalColor = useLightStyle ? BabifixDesign.emeraldForest : BabifixDesign.cyan;
+    final hasSplit = totalFournitures > 0 || fraisGarantieClient > 0 || totalMainOeuvre > 0;
     return Container(
       padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
@@ -511,15 +517,30 @@ class MoneyBreakdownWidget extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          _row(context, 'Sous-total', fmtMoney(sousTotal), bold: false, useLightStyle: useLightStyle),
+          if (hasSplit) ...[
+            if (totalFournitures > 0)
+              _row(context, 'Pièces & Fournitures (0% comm.)', fmtMoney(totalFournitures),
+                  bold: false, useLightStyle: useLightStyle),
+            if (totalMainOeuvre > 0)
+              _row(context, 'Main d\'œuvre', fmtMoney(totalMainOeuvre),
+                  bold: false, useLightStyle: useLightStyle),
+            if (fraisGarantieClient > 0)
+              _row(context, 'Frais de garantie (6%)', fmtMoney(fraisGarantieClient),
+                  color: useLightStyle ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
+                  useLightStyle: useLightStyle),
+          ] else ...[
+            _row(context, 'Sous-total', fmtMoney(sousTotal), bold: false, useLightStyle: useLightStyle),
+          ],
           if (remise > 0)
             _row(context, 'Remise', '- ${fmtMoney(remise)}',
                 color: BabifixDesign.emeraldTint, useLightStyle: useLightStyle),
-          if (!compact || showProviderNet) ...[
+          if (showProviderNet && (!compact || showProviderNet)) ...[
             _row(
               context,
-              'Commission BABIFIX ($commissionRate%)',
-              '- ${fmtMoney(commissionMontant)}',
+              commissionProMontant > 0
+                  ? 'Commission artisan'
+                  : 'Commission BABIFIX ($commissionRate%)',
+              '- ${fmtMoney(commissionProMontant > 0 ? commissionProMontant : commissionMontant)}',
               color: useLightStyle ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
               useLightStyle: useLightStyle,
             ),
@@ -560,18 +581,28 @@ class MoneyBreakdownWidget extends StatelessWidget {
         children: [
           Expanded(
               child: Text(label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: big ? 14 : 12,
                     fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
                     color: color ?? defaultLabelCol,
                   ))),
-          Text(value,
-              style: TextStyle(
-                fontSize: big ? 16 : 13,
-                fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
-                color: color ?? defaultValCol,
-                fontFeatures: BabifixDesign.tabularFigures,
-              )),
+          const SizedBox(width: 8),
+          Flexible(
+            fit: FlexFit.loose,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(value,
+                  style: TextStyle(
+                    fontSize: big ? 16 : 13,
+                    fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                    color: color ?? defaultValCol,
+                    fontFeatures: BabifixDesign.tabularFigures,
+                  )),
+            ),
+          ),
         ],
       ),
     );

@@ -119,49 +119,101 @@ def _latest_devis(reservation):
     return qs.filter(statut=Devis.Statut.ENVOYE).first()
 
 
-def _reste_apres_caution(reservation, devis) -> Decimal:
-    """total_ttc du devis − caution/transport déjà versé (si déduite).
+def _compute_devis_bases(reservation, devis) -> dict:
+    """Calcule les assiettes exactes du devis scinde (Ligne A 0% / Ligne B commissionnee).
 
-    Base de calcul de la commission ET du net prestataire. La remise
-    fidélité n'intervient JAMAIS ici : elle est absorbée par BABIFIX sur SA
-    propre part, jamais en réduisant ce que touche le prestataire (cf.
-    `_reconciled_commission_net`).
+    Regle d'or :
+      - Ligne A (FOURNITURE) : 0 % commission, 0 % frais garantie.
+      - Ligne B (MAIN_OEUVRE / DEPLACEMENT / AUTRE) : seule base de la commission BABIFIX.
     """
-    total = Decimal(str(getattr(devis, "total_ttc", 0) or 0))
-    if getattr(reservation, "caution_deduite", False):
-        caution = Decimal(str(getattr(reservation, "caution_montant", 0) or 0))
-        reste = total - caution
+    from decimal import ROUND_HALF_UP
+    from adminpanel.models import LigneDevis, PlatformConfig
+
+    lignes = list(devis.lignes.all()) if getattr(devis, "pk", None) else []
+    if lignes:
+        fourn_brut = sum(
+            (l.total for l in lignes if l.type_ligne == LigneDevis.TypeLigne.FOURNITURE),
+            Decimal("0"),
+        )
+        mo_brut = sum(
+            (l.total for l in lignes if l.type_ligne != LigneDevis.TypeLigne.FOURNITURE),
+            Decimal("0"),
+        )
+        remise_total = max(Decimal("0"), min(Decimal(str(devis.remise or 0)), fourn_brut + mo_brut))
+        remise_mo = min(remise_total, mo_brut)
+        remise_fourn = max(Decimal("0"), remise_total - remise_mo)
+        fourn = max(Decimal("0"), fourn_brut - remise_fourn)
+        mo = max(Decimal("0"), mo_brut - remise_mo)
     else:
-        reste = total
-    return reste if reste > 0 else Decimal("0")
+        fourn = Decimal(str(getattr(devis, "total_fournitures", 0) or 0))
+        mo = Decimal(str(getattr(devis, "total_main_oeuvre", 0) or 0))
+        if fourn == 0 and mo == 0:
+            # Retrocompatibilite fixtures tests sans LigneDevis
+            mo = Decimal(str(getattr(devis, "total_ttc", 0) or 0))
+
+    caution_restante = (
+        Decimal(str(getattr(reservation, "caution_montant", 0) or 0))
+        if getattr(reservation, "caution_deduite", False)
+        else Decimal("0")
+    )
+    if caution_restante > 0:
+        caution_sur_mo = min(caution_restante, mo)
+        mo = max(Decimal("0"), mo - caution_sur_mo)
+        caution_sur_fourn = max(Decimal("0"), caution_restante - caution_sur_mo)
+        fourn = max(Decimal("0"), fourn - caution_sur_fourn)
+
+    try:
+        total_rate = Decimal(str(getattr(devis, "commission_rate", 18) or 18)) / Decimal("100")
+    except Exception:
+        total_rate = Decimal("0.18")
+    if total_rate < 0:
+        total_rate = Decimal("0")
+
+    try:
+        cfg = PlatformConfig.get_solo()
+        garantie_cfg_pct = Decimal(str(getattr(cfg, "frais_garantie_client_pct", 6) or 6)) / Decimal("100")
+    except Exception:
+        garantie_cfg_pct = Decimal("0.06")
+
+    garantie_pct = min(total_rate, garantie_cfg_pct)
+    pro_pct = max(Decimal("0"), total_rate - garantie_pct)
+
+    commission_pro = (mo * pro_pct).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    frais_garantie = (mo * garantie_pct).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    commission_totale = commission_pro + frais_garantie
+
+    fourn_mode = getattr(devis, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE"
+    quincaillerie_montant = fourn if fourn_mode == "QUINCAILLERIE" else Decimal("0")
+    fourn_artisan = Decimal("0") if fourn_mode == "QUINCAILLERIE" else fourn
+
+    net_presta = max(Decimal("0"), (mo - commission_pro) + fourn_artisan)
+    total_client_brut = fourn + mo + frais_garantie
+
+    return {
+        "fournitures": fourn.quantize(Decimal("1")),
+        "main_oeuvre": mo.quantize(Decimal("1")),
+        "commission_pro": commission_pro,
+        "frais_garantie_client": frais_garantie,
+        "frais_garantie_pct": int((garantie_pct * Decimal("100")).quantize(Decimal("1"))),
+        "commission_pro_pct": int((pro_pct * Decimal("100")).quantize(Decimal("1"))),
+        "commission_totale": commission_totale,
+        "net_prestataire": net_presta.quantize(Decimal("1")),
+        "quincaillerie_montant": quincaillerie_montant.quantize(Decimal("1")),
+        "fournitures_mode": fourn_mode,
+        "total_client_brut": total_client_brut.quantize(Decimal("1")),
+    }
+
+
+def _reste_apres_caution(reservation, devis) -> Decimal:
+    """Total brut du par le client apres deduction de la caution (fournitures + MO + frais garantie client)."""
+    bases = _compute_devis_bases(reservation, devis)
+    return bases["total_client_brut"]
 
 
 def _reconciled_commission_net(reservation, devis):
-    """Commission BABIFIX (brute) et net prestataire, sur le reste APRÈS
-    caution UNIQUEMENT : jamais après remise fidélité (celle-ci ne doit
-    jamais réduire le net du prestataire, elle est absorbée par BABIFIX ;
-    voir `_platform_commission_nette` pour ce qui est réellement comptabilisé
-    en revenu plateforme).
-
-    Remplace toute lecture directe de `devis.commission_montant` /
-    `devis.net_prestataire` : ces deux champs sont figés au moment de l'envoi
-    du devis et ne sont JAMAIS recalculés après une déduction de caution :
-    les utiliser tels quels aurait versé au prestataire un montant faux (et
-    prélevé une commission BABIFIX sur de l'argent déjà réglé séparément via
-    la caution).
-
-    Retourne (reste_apres_caution, commission_brute, net_presta).
-    """
-    reste = _reste_apres_caution(reservation, devis)
-    try:
-        rate = Decimal(str(devis.commission_rate or 18)) / Decimal("100")
-    except Exception:
-        rate = Decimal("0.18")
-    commission = (reste * rate).quantize(Decimal("1"))
-    net = reste - commission
-    if net < 0:
-        net = Decimal("0")
-    return reste, commission, net
+    """Retourne (reste_client_brut, commission_totale_babifix, net_prestataire)."""
+    bases = _compute_devis_bases(reservation, devis)
+    return bases["total_client_brut"], bases["commission_totale"], bases["net_prestataire"]
 
 
 def _total_client_du(reservation, devis) -> Decimal:
@@ -216,12 +268,15 @@ class EscrowQuote:
     # B12 : Surplus prélevé en plus de la commission cash pour respecter
     # MIN_ONLINE_PAYMENT_XOF. Sera reversé au prestataire à la confirmation.
     cash_minimum_surplus: Decimal = Decimal("0")
-    # Taux RÉEL (ex. 18) utilisé par _reconciled_commission_net. Sans ce
-    # champ, le client devait reconstituer le taux en divisant
-    # commission_montant (calculée sur le RESTE après caution) par
-    # total_devis (le total BRUT) → un pourcentage faux (ex. 13 % au lieu
-    # de 18 %) dès qu'une caution avait été déduite.
     commission_rate: int = 18
+    total_fournitures: Decimal = Decimal("0")
+    total_main_oeuvre: Decimal = Decimal("0")
+    commission_pro_montant: Decimal = Decimal("0")
+    frais_garantie_client_montant: Decimal = Decimal("0")
+    commission_part_pro_pct: int = 12
+    frais_garantie_client_pct: int = 6
+    quincaillerie_montant: Decimal = Decimal("0")
+    fournitures_mode: str = "SEQUESTRE"
 
 
 # ---------------------------------------------------------------------------
@@ -249,31 +304,30 @@ class EscrowService:
                 devis_reference="",
             )
 
-        total = Decimal(str(devis.total_ttc or 0))  # total du devis (référence d'affichage)
-        # RECONCILIÉ : commission et net calculés sur le RESTE réellement dû
-        # (net de la caution déjà versée), pas sur `total` brut.
-        reste, commission, net = _reconciled_commission_net(reservation, devis)
+        bases = _compute_devis_bases(reservation, devis)
+        total = Decimal(str(devis.total_ttc or 0))
+        if total == 0 and bases["total_client_brut"] > 0:
+            total = bases["total_client_brut"]
+        commission = bases["commission_totale"]
+        net = bases["net_prestataire"]
+        fourn_val = bases["fournitures"]
+        mo_val = bases["main_oeuvre"]
+        comm_pro_val = bases["commission_pro"]
 
         cash_minimum_surplus = Decimal("0")
         if reservation.payment_type == Reservation.PaymentType.ESPECES:
             strategy = "CASH_COMMISSION_ONLY"
             remise_fid = Decimal(str(getattr(reservation, "remise_fidelite", 0) or 0))
-            # Remise fidelite absorbee par BABIFIX dans sa commission (le net presta reste intact).
-            amount_due = max(Decimal("0"), commission - remise_fid)
-            # B12 : Force le minimum acceptable Mobile Money. Si la
-            # commission nette est trop faible (devis < ~2 800 FCFA),
-            # on preleve le minimum et on note le surplus pour le
-            # reverser au presta a la confirmation.
+            # Ligne A (pieces detachees) toujours reglee en ligne/sequestre (l'artisan ne manipule
+            # jamais d'especes pour acheter du materiel) + commission BABIFIX sur main d'oeuvre.
+            comm_due_online = max(Decimal("0"), commission - remise_fid)
+            amount_due = fourn_val + comm_due_online
             if amount_due > 0 and amount_due < MIN_ONLINE_PAYMENT_XOF:
                 cash_minimum_surplus = MIN_ONLINE_PAYMENT_XOF - amount_due
                 amount_due = MIN_ONLINE_PAYMENT_XOF
-            cash_remainder = net - cash_minimum_surplus
-            if cash_remainder < 0:
-                cash_remainder = Decimal("0")
+            mo_net_cash = max(Decimal("0"), mo_val - comm_pro_val)
+            cash_remainder = max(Decimal("0"), mo_net_cash - cash_minimum_surplus)
         else:
-            # Mobile Money en deux temps : 30 % d'acompte a la reservation,
-            # puis 70 % de solde a la fin (avant confirmation). Tout reste en
-            # escrow jusqu'a la confirmation client (release_funds).
             montant_verse = Decimal(str(reservation.montant_verse or 0))
             total_client = _total_client_du(reservation, devis)
             if not reservation.acompte_valide:
@@ -284,7 +338,6 @@ class EscrowService:
                 amount_due = total_client - montant_verse
             if amount_due < 0:
                 amount_due = Decimal("0")
-            # B12 : garde-fou montant minimum GeniusPay (sans depasser le reste du par le client).
             if amount_due > 0 and amount_due < MIN_ONLINE_PAYMENT_XOF:
                 amount_due = MIN_ONLINE_PAYMENT_XOF
                 if amount_due > total_client:
@@ -302,6 +355,14 @@ class EscrowService:
             devis_reference=devis.reference,
             cash_minimum_surplus=cash_minimum_surplus.quantize(Decimal("1")),
             commission_rate=int(devis.commission_rate or 18),
+            total_fournitures=fourn_val,
+            total_main_oeuvre=mo_val,
+            commission_pro_montant=comm_pro_val,
+            frais_garantie_client_montant=bases["frais_garantie_client"],
+            commission_part_pro_pct=bases["commission_pro_pct"],
+            frais_garantie_client_pct=bases["frais_garantie_pct"],
+            quincaillerie_montant=bases["quincaillerie_montant"],
+            fournitures_mode=bases["fournitures_mode"],
         )
 
     # ---------- Hook webhook GeniusPay -------------------------------------
@@ -470,7 +531,52 @@ class EscrowService:
         # RECONCILIÉ : commission et net calculés sur le reste réellement dû
         # (net de la caution). Point le plus critique : c'est CE net qui est
         # réellement versé au wallet du prestataire ci-dessous.
-        _, commission, net = _reconciled_commission_net(reservation, devis)
+        bases_rel = _compute_devis_bases(reservation, devis)
+        commission = bases_rel["commission_totale"]
+        net = bases_rel["net_prestataire"]
+        mo_assiette = bases_rel["main_oeuvre"]
+        fourn_assiette = bases_rel["fournitures"]
+
+        def _fiscal_split(comm_amount: Decimal) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+            """TVA 18 % exclusivement sur la commission BABIFIX + dotation reserve 2 %."""
+            from adminpanel.models import PlatformConfig
+            try:
+                cfg = PlatformConfig.get_solo()
+                tva_pct = Decimal(str(getattr(cfg, "tva_commission_pct", 18) or 18))
+                res_pct = Decimal(str(getattr(cfg, "guarantee_reserve_pct", 2) or 2))
+            except Exception:
+                tva_pct, res_pct = Decimal("18"), Decimal("2")
+            if comm_amount <= 0:
+                return Decimal("0"), tva_pct, Decimal("0"), Decimal("0")
+            ht = (comm_amount / (Decimal("1") + (tva_pct / Decimal("100")))).quantize(Decimal("1"))
+            tva = comm_amount - ht
+            res_2 = min(comm_amount, (mo_assiette * res_pct / Decimal("100")).quantize(Decimal("1"))) if mo_assiette > 0 else Decimal("0")
+            return ht, tva_pct, tva, res_2
+
+        def _record_revenue_and_reserve(comm_amount: Decimal, desc: str) -> None:
+            from adminpanel.models import GuaranteeReserveEntry
+            ht, tva_pct, tva_val, reserve_val = _fiscal_split(comm_amount)
+            rev = PlatformRevenue.objects.create(
+                amount_fcfa=comm_amount,
+                commission_ht_fcfa=ht,
+                tva_taux=tva_pct,
+                tva_collectee_fcfa=tva_val,
+                reserve_garantie_fcfa=reserve_val,
+                source=PlatformRevenue.Source.COMMISSION,
+                reference=reservation.reference,
+                description=desc,
+            )
+            if reserve_val > 0 and not GuaranteeReserveEntry.objects.filter(
+                reference=reservation.reference, entry_type=GuaranteeReserveEntry.EntryType.CREDIT
+            ).exists():
+                GuaranteeReserveEntry.objects.create(
+                    entry_type=GuaranteeReserveEntry.EntryType.CREDIT,
+                    amount_fcfa=reserve_val,
+                    reservation=reservation,
+                    platform_revenue=rev,
+                    reference=reservation.reference,
+                    note=f"Dotation fonds de garantie 2% ({reservation.reference})",
+                )
 
         result = {
             "ok": True,
@@ -484,22 +590,21 @@ class EscrowService:
         }
 
         if reservation.payment_type == Reservation.PaymentType.ESPECES:
-            # La commission était bloquée en escrow depuis l'acompte.
-            # On la reconnaît maintenant comme revenu plateforme.
+            # La commission et les fournitures eventuelles etaient bloquees en escrow depuis l'acompte.
             montant_verse = Decimal(str(reservation.montant_verse or 0))
-            commission_due = commission if montant_verse >= commission else montant_verse
-            PlatformRevenue.objects.create(
-                amount_fcfa=commission_due,
-                source=PlatformRevenue.Source.COMMISSION,
-                reference=reservation.reference,
-                description=(
-                    f"Commission libérée à la confirmation : {reservation.reference}"
-                ),
+            verse_hors_fourn = max(Decimal("0"), montant_verse - fourn_assiette)
+            commission_due = commission if verse_hors_fourn >= commission else verse_hors_fourn
+            _record_revenue_and_reserve(
+                commission_due,
+                f"Commission liberee a la confirmation : {reservation.reference}",
             )
             result["platform_revenue"] = float(commission_due)
             # B12 : Surplus éventuel (devis très petit) reversé au presta
-            surplus = montant_verse - commission_due
-            if surplus > 0:
+            surplus = verse_hors_fourn - commission_due
+            # Si fournitures non versees en quincaillerie directe et payees en ligne, liberer au presta
+            fourn_a_reverser = fourn_assiette if (fourn_assiette > 0 and bases_rel["fournitures_mode"] != "QUINCAILLERIE" and montant_verse >= fourn_assiette) else Decimal("0")
+            total_credit_cash = surplus + fourn_a_reverser
+            if total_credit_cash > 0:
                 provider = reservation.assigned_provider
                 if not provider and reservation.prestataire_user_id:
                     provider = Provider.objects.filter(
@@ -509,19 +614,19 @@ class EscrowService:
                     prov = Provider.objects.select_for_update().get(pk=provider.pk)
                     prov.solde_fcfa = (
                         prov.solde_fcfa or Decimal("0")
-                    ) + surplus.quantize(Decimal("1"))
+                    ) + total_credit_cash.quantize(Decimal("1"))
                     prov.save(update_fields=["solde_fcfa"])
                     WalletTransaction.objects.create(
                         provider=prov,
                         tx_type="credit",
-                        amount_fcfa=surplus.quantize(Decimal("1")),
+                        amount_fcfa=total_credit_cash.quantize(Decimal("1")),
                         reference=reservation.reference,
                         description=(
-                            f"Surplus minimum MM reversé : {reservation.reference}"
+                            f"Surplus/Fournitures sequestre cash reverse : {reservation.reference}"
                         ),
                         status="success",
                     )
-                    result["released_to_provider"] = float(surplus)
+                    result["released_to_provider"] = float(total_credit_cash)
                     logger.info(
                         "EscrowService.release_funds: cash %s : surplus %s "
                         "reversé au presta",
@@ -594,13 +699,9 @@ class EscrowService:
                 ),
                 status="success",
             )
-            PlatformRevenue.objects.create(
-                amount_fcfa=commission,
-                source=PlatformRevenue.Source.COMMISSION,
-                reference=reservation.reference,
-                description=(
-                    f"Commission {_pct} % libérée à la confirmation : {reservation.reference}"
-                ),
+            _record_revenue_and_reserve(
+                commission,
+                f"Commission {_pct} % libérée à la confirmation : {reservation.reference}",
             )
 
             # Fidélité : BABIFIX ABSORBE la remise offerte au client → écriture
@@ -644,12 +745,67 @@ class EscrowService:
             except Exception as exc:
                 logger.debug("WS wallet.credited skipped: %s", exc)
 
+        # Quincaillerie partenaire : tracer versement direct (0 % commission) si mode QUINCAILLERIE
+        if bases_rel["fournitures_mode"] == "QUINCAILLERIE" and bases_rel["quincaillerie_montant"] > 0 and getattr(devis, "hardware_partner_id", None):
+            try:
+                from adminpanel.models import HardwareDisbursement
+                if not HardwareDisbursement.objects.filter(reservation=reservation, devis=devis).exists():
+                    HardwareDisbursement.objects.create(
+                        partner=devis.hardware_partner,
+                        reservation=reservation,
+                        devis=devis,
+                        amount_fcfa=bases_rel["quincaillerie_montant"],
+                        facture_url=getattr(devis, "fournitures_facture_url", "") or "",
+                        statut=HardwareDisbursement.Statut.PENDING,
+                    )
+            except Exception:
+                logger.warning("HardwareDisbursement creation failed %s", reservation.reference, exc_info=True)
+
+        # Garantie reprise gratuite 7-14j (conditionnee au scan QR arrivee & non hors plateforme)
+        from datetime import timedelta
+        from adminpanel.models import PlatformConfig
+        cfg_prob = PlatformConfig.get_solo()
+        update_rel_fields = ["funds_released_at", "solde_valide", "cash_flow_status"]
+        if getattr(reservation, "arrival_qr_verified", False):
+            cat_slug = ""
+            if reservation.assigned_provider_id and getattr(reservation.assigned_provider, "category_id", None):
+                cat_slug = (reservation.assigned_provider.category.nom or "").lower()
+            g_days = 14 if any(k in cat_slug for k in ("clim", "plomb", "electr", "froid")) else 7
+            reservation.garantie_active = True
+            reservation.garantie_jours = g_days
+            reservation.garantie_expire_at = timezone.now() + timedelta(days=g_days)
+            reservation.garantie_annulee_motif = ""
+            update_rel_fields.extend(["garantie_active", "garantie_jours", "garantie_expire_at", "garantie_annulee_motif"])
+        else:
+            reservation.garantie_active = False
+            if not reservation.garantie_annulee_motif:
+                reservation.garantie_annulee_motif = "Protocole anti-apprenti : QR d'arrivee non scanne sur place."
+            update_rel_fields.extend(["garantie_active", "garantie_annulee_motif"])
+
         reservation.funds_released_at = timezone.now()
         reservation.solde_valide = True
         reservation.cash_flow_status = Reservation.CashFlowStatus.VALIDATED
-        reservation.save(
-            update_fields=["funds_released_at", "solde_valide", "cash_flow_status"]
-        )
+        reservation.save(update_fields=update_rel_fields)
+
+        # Progression periode probatoire (5 premieres missions)
+        if reservation.assigned_provider_id:
+            try:
+                prov_p = Provider.objects.select_for_update().get(pk=reservation.assigned_provider_id)
+                req_missions = int(getattr(cfg_prob, "probation_missions_requises", 5) or 5)
+                done_total = Reservation.objects.filter(
+                    assigned_provider=prov_p, statut=Reservation.Status.DONE
+                ).count()
+                prov_p.probation_missions_validees = max(int(prov_p.probation_missions_validees or 0), done_total)
+                if prov_p.probation_missions_validees >= req_missions:
+                    prov_p.en_periode_probatoire = False
+                    prov_p.probation_controle_requis = False
+                else:
+                    prov_p.en_periode_probatoire = True
+                    # Controle aleatoire sur chantier pendant la periode probatoire (1 mission sur 2)
+                    prov_p.probation_controle_requis = (prov_p.probation_missions_validees % 2 == 1)
+                prov_p.save(update_fields=["probation_missions_validees", "en_periode_probatoire", "probation_controle_requis"])
+            except Exception:
+                logger.warning("probation update failed %s", reservation.reference, exc_info=True)
 
         # Prestation menée à terme : bonus de fiabilité (permissif, best-effort).
         try:

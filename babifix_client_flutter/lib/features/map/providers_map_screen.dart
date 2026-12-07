@@ -19,6 +19,7 @@ import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_sheet.dart';
+import '../../shared/widgets/babifix_snackbar.dart';
 import '../providers/provider_profile_premium_screen.dart';
 
 class _Provider {
@@ -67,6 +68,7 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
   bool _loading = true;
   String? _error;
   double _radiusKm = 25;
+  bool _outOfZone = false;
   double _zoom = 12; // zoom courant (pour le clustering)
   _Provider? _selected;
 
@@ -393,8 +395,8 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
           // Vue nationale Cote d'Ivoire (Yamoussoukro) immediate pendant l'acquisition GPS
           _myPosition = const LatLng(6.8276, -5.2893);
           _hasExactUserPosition = false;
-          _radiusKm = 100;
-          _myCityLabel = 'Côte d\'Ivoire (toutes zones)';
+          _radiusKm = 25;
+          _myCityLabel = 'Côte d\'Ivoire (rayon 25 km)';
         }
       }
       if (mounted) {
@@ -415,7 +417,7 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
           setState(() {
             _myPosition = LatLng(freshPos.latitude, freshPos.longitude);
             _hasExactUserPosition = true;
-            if (_radiusKm >= 100) _radiusKm = 25;
+            if (_radiusKm > 25) _radiusKm = 25;
           });
           _updateCityBadge(_myPosition!);
           _safeMoveMap(_myPosition!, 12.5);
@@ -436,8 +438,8 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
       // Dernier repli : carte nationale Cote d'Ivoire plutot qu'ecran d'erreur bloquant
       _myPosition = const LatLng(6.8276, -5.2893);
       _hasExactUserPosition = false;
-      _radiusKm = 100;
-      _myCityLabel = 'Côte d\'Ivoire (activez le GPS)';
+      _radiusKm = 25;
+      _myCityLabel = 'Zone locale (rayon 25 km)';
       _safeMoveMap(_myPosition!, 6.8);
       await _loadProviders();
     } finally {
@@ -526,10 +528,11 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
           disponible: m['disponible'] != false,
         ));
       }
+      final isOutZone = data is Map<String, dynamic> &&
+          (data['out_of_zone'] == true || data['deferred_capture'] == true);
       setState(() {
         _providers = providers;
-        // Si la catégorie filtrée n'existe plus dans les résultats, on la retire
-        // (évite un dropdown avec une valeur absente + une carte vide).
+        _outOfZone = isOutZone || (_hasExactUserPosition && providers.isEmpty);
         if (_selectedCategory != null &&
             !providers.any((p) => p.category == _selectedCategory)) {
           _selectedCategory = null;
@@ -762,10 +765,10 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
                                   overlayRadius: 14),
                             ),
                             child: Slider(
-                              value: _radiusKm,
+                              value: _radiusKm.clamp(5, 25),
                               min: 5,
-                              max: 100,
-                              divisions: 19,
+                              max: 25,
+                              divisions: 4,
                               activeColor: const Color(0xFF0B1B34),
                               onChanged: (v) => setState(() => _radiusKm = v),
                               onChangeEnd: (_) => _loadProviders(),
@@ -844,6 +847,56 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
               ),
             ),
           ),
+
+          // ── Capture de besoin differe (hors rayon strict 25 km) ──
+          if (_selected == null && _outOfZone && !_loading)
+            Positioned(
+              bottom: 24,
+              left: 16,
+              right: 16,
+              child: Card(
+                elevation: 8,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.location_off_rounded, color: BabifixDesign.ciOrange),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Aucun artisan disponible dans les 25 km',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Enregistrez votre besoin : des qu\'un artisan certifie ouvre dans votre zone, notre equipe vous contacte.',
+                        style: TextStyle(fontSize: 12.5, color: Colors.black54, height: 1.35),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        onPressed: _openDeferredDemandSheet,
+                        icon: const Icon(Icons.edit_notifications_rounded, size: 18),
+                        label: const Text('Enregistrer un besoin differe'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: BabifixDesign.ciOrange,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
           // ── Fiche prestataire sélectionné ──
           if (_selected != null)
@@ -991,6 +1044,116 @@ class _ProvidersMapScreenState extends State<ProvidersMapScreen>
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  void _openDeferredDemandSheet() {
+    final descCtl = TextEditingController();
+    final phoneCtl = TextEditingController();
+    final cityCtl = TextEditingController(text: _myCityLabel);
+    bool saving = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            16,
+            20,
+            MediaQuery.viewInsetsOf(ctx).bottom + MediaQuery.paddingOf(ctx).bottom + 20,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Capture de besoin différé (Hors rayon 25 km)',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Laissez votre besoin : notre équipe vous alerte dès qu\'un artisan certifié couvre votre secteur.',
+                style: TextStyle(fontSize: 12.5, color: Colors.black54),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: cityCtl,
+                decoration: const InputDecoration(
+                  labelText: 'Commune / Ville',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: phoneCtl,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Téléphone / WhatsApp de contact',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: descCtl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Décrivez la panne ou le besoin',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (descCtl.text.trim().isEmpty && cityCtl.text.trim().isEmpty) return;
+                        setS(() => saving = true);
+                        try {
+                          final payload = jsonEncode({
+                            'ville': cityCtl.text.trim(),
+                            'commune': cityCtl.text.trim(),
+                            'contact_phone': phoneCtl.text.trim(),
+                            'description': descCtl.text.trim(),
+                            if (_myPosition != null) 'latitude': _myPosition!.latitude,
+                            if (_myPosition != null) 'longitude': _myPosition!.longitude,
+                          });
+                          final token = await BabifixUserStore.getApiToken();
+                          final base = babifixApiBaseUrl();
+                          final resp = token != null && token.isNotEmpty
+                              ? await BabifixUserStore.authPost(
+                                  '/api/client/deferred-demands/',
+                                  body: payload,
+                                )
+                              : await http.post(
+                                  Uri.parse('$base/api/public/deferred-demands/'),
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: payload,
+                                );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          showBabifixToast(
+                            context,
+                            type: resp.statusCode == 201 ? BabifixToastType.success : BabifixToastType.error,
+                            message: resp.statusCode == 201
+                                ? 'Besoin enregistré ! Nous vous recontactons très vite.'
+                                : 'Impossible d\'enregistrer votre besoin.',
+                          );
+                        } catch (_) {
+                          if (ctx.mounted) setS(() => saving = false);
+                        }
+                      },
+                child: Text(saving ? 'Envoi...' : 'Valider ma demande différée'),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

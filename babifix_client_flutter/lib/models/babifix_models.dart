@@ -155,6 +155,10 @@ class Devis {
   final double commissionMontant;
   final double totalTtc;
   final double netPrestataire;
+  final double totalFournitures;
+  final double totalMainOeuvre;
+  final double fraisGarantieClientMontant;
+  final double commissionProMontant;
   final String notePrestataire;
   final int validiteJours;
   final double remise;
@@ -178,6 +182,10 @@ class Devis {
     required this.commissionMontant,
     required this.totalTtc,
     required this.netPrestataire,
+    this.totalFournitures = 0,
+    this.totalMainOeuvre = 0,
+    this.fraisGarantieClientMontant = 0,
+    this.commissionProMontant = 0,
     this.notePrestataire = '',
     this.validiteJours = 7,
     this.remise = 0,
@@ -206,6 +214,10 @@ class Devis {
       commissionMontant: _asDouble(j['commission_montant']),
       totalTtc: _asDouble(j['total_ttc']),
       netPrestataire: _asDouble(j['net_prestataire']),
+      totalFournitures: _asDouble(j['total_fournitures']),
+      totalMainOeuvre: _asDouble(j['total_main_oeuvre']),
+      fraisGarantieClientMontant: _asDouble(j['frais_garantie_client_montant']),
+      commissionProMontant: _asDouble(j['commission_pro_montant']),
       notePrestataire: _asStr(j['note_prestataire']),
       validiteJours: _asInt(j['validite_jours'], 7),
       remise: _asDouble(j['remise']),

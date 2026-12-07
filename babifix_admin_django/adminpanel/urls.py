@@ -18,6 +18,7 @@ from .views_b2b import (
     api_pro_sites,
     api_pro_declare_intervention,
     api_pro_invoice,
+    api_pro_topup,
 )
 from .views_finance import (
     api_referral,
@@ -125,6 +126,7 @@ from .views import (
     api_client_pay_deposit,
     api_client_pay_remainder,
     api_client_create_reservation,
+    api_client_deferred_demand,
     api_client_check_duplicate,
     api_public_provider_reviews,
     api_client_declare_cash,
@@ -164,6 +166,7 @@ from .views import (
     api_prestataire_requests,
     api_prestataire_reservation_status,
     api_prestataire_terminer_intervention,
+    api_prestataire_confirm_en_route,
     api_prestataire_upload_photos,
     api_public_categories,
     api_provider_requirements,
@@ -785,6 +788,17 @@ urlpatterns = [
     path("api/pro/sites/", api_pro_sites, name="api-pro-sites"),
     path("api/pro/interventions/", api_pro_declare_intervention, name="api-pro-interventions"),
     path("api/pro/invoice/", api_pro_invoice, name="api-pro-invoice"),
+    path("api/pro/topup/", api_pro_topup, name="api-pro-topup"),
+    path("api/client/deferred-demands/", api_client_deferred_demand, name="api-client-deferred-demands"),
+    path("api/public/deferred-demands/", api_client_deferred_demand, name="api-public-deferred-demands"),
+    path("api/prestataire/requests/<str:reference>/confirm-en-route", api_prestataire_confirm_en_route, name="api-prestataire-confirm-en-route-noslash"),
+    path("api/prestataire/requests/<str:reference>/confirm-en-route/", api_prestataire_confirm_en_route, name="api-prestataire-confirm-en-route"),
+    path("api/prestataire/requests/<str:reference>/arrival-qr/", _verify_views.api_prestataire_arrival_qr, name="api-prestataire-arrival-qr"),
+    path("api/client/reservations/<str:reference>/verify-arrival-qr/", _verify_views.api_client_verify_arrival_qr, name="api-client-verify-arrival-qr"),
+    path("api/admin/b2b/task-force/", _cockpit_views.api_admin_b2b_task_force_toggle, name="api-admin-b2b-task-force"),
+    path("api/admin/b2b/assign/", _cockpit_views.api_admin_b2b_assign, name="api-admin-b2b-assign"),
+    path("api/admin/hardware-partners/", _cockpit_views.api_admin_hardware_partners, name="api-admin-hardware-partners"),
+    path("api/admin/hardware-partners/disburse/", _cockpit_views.api_admin_hardware_disburse, name="api-admin-hardware-disburse"),
 
     # -- KYC prestataire et Vivacite Biometrique Active ------------------------
     path("api/prestataire/kyc/status/", api_prestataire_kyc_status, name="api-prestataire-kyc-status"),

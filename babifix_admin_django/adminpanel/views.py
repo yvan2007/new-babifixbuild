@@ -283,6 +283,7 @@ from .models import (
     Message,
     Notification,
     Payment,
+    PlatformConfig,
     Provider,
     PrestataireUnavailability,
     Rating,
@@ -2423,9 +2424,27 @@ def api_admin_bulk_action(request):
     count = 0
 
     if action == "approve":
-        providers.update(statut=Provider.Status.VALID, is_approved=True, refusal_reason="")
-        count = providers.count()
+        from .kyc_engine import can_approve_provider_for_regime
+        approved_ids = []
+        blocked = []
         for p in providers:
+            ok_reg, err_reg = can_approve_provider_for_regime(p, force_without_kyc=True)
+            if not ok_reg:
+                blocked.append({"id": p.id, "nom": p.nom, "detail": err_reg})
+                continue
+            approved_ids.append(p.id)
+        if blocked and not approved_ids:
+            return JsonResponse(
+                {"error": "kyc_regime_incomplete", "blocked": blocked, "detail": blocked[0]["detail"]},
+                status=400,
+            )
+        qs_ok = Provider.objects.filter(id__in=approved_ids)
+        qs_ok.update(statut=Provider.Status.VALID, is_approved=True, refusal_reason="")
+        user_ids = list(qs_ok.exclude(user_id__isnull=True).values_list("user_id", flat=True))
+        if user_ids:
+            User.objects.filter(id__in=user_ids).update(is_active=True)
+        count = qs_ok.count()
+        for p in qs_ok:
             AdminAuditLog.objects.create(
                 admin_user=request.user if request.user.is_authenticated else None,
                 action=AdminAuditLog.ActionType.PROVIDER_ACCEPTED,
@@ -2604,17 +2623,22 @@ def dashboard(request):
                         "kyc_selfie_url",
                     )
                 ) or getattr(provider, "kyc_status", "") in ("pending", "under_review", "approved")
-                if next_status == Provider.Status.VALID and not has_kyc and not force_no_kyc:
+                from .kyc_engine import can_approve_provider_for_regime
+                ok_regime, err_regime = (
+                    can_approve_provider_for_regime(provider, force_without_kyc=force_no_kyc)
+                    if next_status == Provider.Status.VALID
+                    else (True, "")
+                )
+                if next_status == Provider.Status.VALID and not ok_regime:
                     messages.warning(
                         request,
-                        f"Validation differee pour {provider.nom} : ce prestataire (inscription 60s) "
-                        f"n'a pas encore fourni ses pieces CNI / selfie. Un rappel vient de lui etre envoye.",
+                        f"Validation differee pour {provider.nom} : {err_regime}",
                     )
                     if provider.user_id:
                         Notification.objects.create(
                             user_id=provider.user_id,
                             title="Pieces KYC requises pour finaliser votre dossier",
-                            body="Completez votre profil et deposez votre CNI et selfie dans BABIFIX PRO pour activer la validation administrateur.",
+                            body=err_regime[:250],
                             notif_type=Notification.NotifType.VALIDATION,
                             reference=f"KYC-REQ-{provider.id}",
                         )
@@ -2632,6 +2656,9 @@ def dashboard(request):
                             provider.kyc_reviewed_at = timezone.now()
                             provider.kyc_reviewed_by = request.user
                             update_fields += ["kyc_status", "kyc_reviewed_at", "kyc_reviewed_by"]
+                        # Activation hybride directe sans blocage Email OTP
+                        if provider.user_id:
+                            User.objects.filter(pk=provider.user_id).update(is_active=True)
                     elif next_status in (Provider.Status.REFUSED, Provider.Status.SUSPENDED):
                         provider.is_approved = False
                         update_fields.append("is_approved")
@@ -4626,6 +4653,7 @@ def api_client_home(request):
     site = SiteContent.objects.filter(key="contact_admin_email").first()
     contact_admin = (site.value or "").strip() if site else ""
     from .views_verify import build_wallet_qr_url
+    from .models import PlatformConfig as _PC_me
 
     verify_qr = build_wallet_qr_url("client", uid, request=request) if uid else ""
     return JsonResponse(
@@ -4914,6 +4942,39 @@ def api_client_check_duplicate(request):
     )
 
 
+def _geo_cap_km() -> float:
+    """Retourne le plafond geographique strict (20 a 25 km, defaut 25 km)."""
+    try:
+        val = int(getattr(PlatformConfig.get_solo(), "matching_radius_km", 25) or 25)
+    except Exception:
+        val = 25
+    return float(max(20, min(25, val)))
+
+
+def _blur_provider_coords(lat, lon, provider_id, salt: str = "pub"):
+    """Floute la position publique d'un prestataire dans un rayon de 300 a 500 m
+    pour proteger son domicile sur les cartes publiques et pre-reservation.
+    """
+    if lat is None or lon is None:
+        return None, None
+    try:
+        lat_f = float(lat)
+        lon_f = float(lon)
+    except (TypeError, ValueError):
+        return None, None
+    import hashlib
+    digest = hashlib.sha256(
+        f"bfx-blur:{provider_id}:{salt}:{timezone.localdate().isoformat()}".encode("utf-8")
+    ).digest()
+    raw_int = int.from_bytes(digest[:8], "big")
+    dist_m = 300.0 + float(raw_int % 201)  # strictement dans [300, 500] metres
+    angle_rad = math.radians((raw_int >> 12) % 360)
+    d_lat = (dist_m * math.cos(angle_rad)) / 111320.0
+    cos_lat = max(0.2, abs(math.cos(math.radians(lat_f))))
+    d_lon = (dist_m * math.sin(angle_rad)) / (111320.0 * cos_lat)
+    return round(lat_f + d_lat, 6), round(lon_f + d_lon, 6)
+
+
 @require_GET
 def api_public_providers(request):
     """
@@ -4985,51 +5046,37 @@ def api_public_providers(request):
         except ValueError:
             pass
 
-    # Filtre geographique (latitude, longitude, rayon en km).
-    # Mode adaptatif national CI (5 -> 15 -> 30 -> 50 -> 150 -> 500 km).
-    PUB_RADIUS_STEPS = [5, 15, 30, 50, 150, 500]
+    # Filtre geographique strict (rayon max 20-25 km).
+    max_cap_km = _geo_cap_km()
+    PUB_RADIUS_STEPS = [5, 10, 15, 20, int(max_cap_km)]
     pub_is_adaptive = bool(lat and lon and (not radius or str(radius).lower() == "auto"))
     lat_f = lon_f = None
 
-    if lat and lon:
+    if lat and lon and not ville_param:
         try:
             lat_f = float(lat)
             lon_f = float(lon)
-            # NE PAS réimporter Q ici : il est déjà importé au niveau module.
-            # Un import local rendait `Q` local à TOUTE la fonction, donc son
-            # usage plus haut (filtre texte) levait un UnboundLocalError → 500.
             if pub_is_adaptive:
-                # CATALOGUE (rayon « auto ») : BABIFIX est un marché NATIONAL à
-                # faible densité. On ne cache JAMAIS un prestataire à cause de la
-                # distance  :  on montre TOUS ceux de Côte d'Ivoire (triés par
-                # proximité ensuite). On exclut seulement l'étranger (coords hors
-                # CIV, ex. émulateur Shanghai) ; on garde ceux sans coordonnées.
+                approx_deg = max_cap_km / 111.0
                 qs = qs.filter(
-                    Q(latitude__isnull=True)
-                    | Q(longitude__isnull=True)
-                    | Q(
-                        latitude__gte=4.0,
-                        latitude__lte=11.0,
-                        longitude__gte=-9.0,
-                        longitude__lte=-2.0,
-                    )
+                    latitude__isnull=False,
+                    longitude__isnull=False,
+                    latitude__gte=lat_f - approx_deg,
+                    latitude__lte=lat_f + approx_deg,
+                    longitude__gte=lon_f - approx_deg,
+                    longitude__lte=lon_f + approx_deg,
                 )
             else:
-                # Rayon explicite (carte « près de moi ») : on borne réellement.
-                radius_km = float(radius)
+                radius_km = min(float(radius), max_cap_km)
                 lat_delta = radius_km / 111.0
                 lon_delta = radius_km / (111.0 * abs(math.cos(math.radians(lat_f))))
                 qs = qs.filter(
-                    Q(
-                        latitude__isnull=False,
-                        longitude__isnull=False,
-                        latitude__gte=lat_f - lat_delta,
-                        latitude__lte=lat_f + lat_delta,
-                        longitude__gte=lon_f - lon_delta,
-                        longitude__lte=lon_f + lon_delta,
-                    )
-                    | Q(latitude__isnull=True)
-                    | Q(longitude__isnull=True)
+                    latitude__isnull=False,
+                    longitude__isnull=False,
+                    latitude__gte=lat_f - lat_delta,
+                    latitude__lte=lat_f + lat_delta,
+                    longitude__gte=lon_f - lon_delta,
+                    longitude__lte=lon_f + lon_delta,
                 )
         except (ValueError, TypeError):
             lat_f = lon_f = None
@@ -5170,10 +5217,11 @@ def api_public_providers(request):
                 "trust_reasons": elite["trust_reasons"],
                 "query_match_score": qm_score,
                 "_eff_dist": elite["effective_distance_km"],
-                # Coordonnees + distance (utilisees par les apps pour afficher
-                # « a 1.4 km de vous » et trier par proximite cote UI au besoin).
-                "latitude": float(p.latitude) if p.latitude is not None else None,
-                "longitude": float(p.longitude) if p.longitude is not None else None,
+                # Coordonnees floutees (300-500 m) pour proteger le domicile.
+                "latitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "pub")[0],
+                "longitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "pub")[1],
+                "coords_blurred": bool(p.latitude is not None and p.longitude is not None),
+                "blur_radius_m": 400 if (p.latitude is not None and p.longitude is not None) else 0,
                 "distance_km": distance_km,
                 "regime_kyc": (getattr(p.category, "regime_kyc", "STANDARD_TERRAIN") if p.category_id else "STANDARD_TERRAIN") or "STANDARD_TERRAIN",
                 "casier_verifie": bool(
@@ -5206,25 +5254,35 @@ def api_public_providers(request):
     for it in items:
         it.pop("_eff_dist", None)
 
-    # Rayon adaptatif : on garde le plus petit palier qui produit ≥ 1 résultat GPS.
+    # Rayon strict 20-25 km : si aucun artisan dans les 25 km, declencher capture differee.
     radius_used = None
-    if pub_is_adaptive:
-        gps_items = [it for it in items if it.get("distance_km") is not None]
-        nogps_items = [it for it in items if it.get("distance_km") is None]
+    out_of_zone = False
+    if pub_is_adaptive and lat_f is not None and lon_f is not None and not ville_param:
+        gps_items = [
+            it for it in items
+            if it.get("distance_km") is not None and it["distance_km"] <= max_cap_km
+        ]
         for step in PUB_RADIUS_STEPS:
             within = [it for it in gps_items if it["distance_km"] <= step]
             if within:
                 radius_used = step
-                items = within + nogps_items
+                items = within
                 break
         if radius_used is None:
-            radius_used = PUB_RADIUS_STEPS[-1]
-            items = gps_items + nogps_items
+            radius_used = int(max_cap_km)
+            items = []
+            out_of_zone = True
     elif lat_f is not None and lon_f is not None:
         try:
-            radius_used = float(radius) if radius else None
+            radius_used = min(float(radius), max_cap_km) if radius else max_cap_km
         except (ValueError, TypeError):
-            radius_used = None
+            radius_used = max_cap_km
+        if not ville_param:
+            items = [
+                it for it in items
+                if it.get("distance_km") is not None and it["distance_km"] <= radius_used
+            ]
+            out_of_zone = len(items) == 0
 
     payload_out = {
         "providers": items,
@@ -5232,6 +5290,9 @@ def api_public_providers(request):
         "radius_used": radius_used,
         "radius_adaptive": pub_is_adaptive,
         "radius_steps": PUB_RADIUS_STEPS,
+        "max_radius_km": int(max_cap_km),
+        "out_of_zone": out_of_zone,
+        "deferred_capture": out_of_zone,
     }
     if pub_cache_key:
         try:
@@ -5265,48 +5326,27 @@ def api_client_prestataires(request):
     ville_param = (request.GET.get("ville") or "").strip()
     if ville_param:
         qs = qs.filter(Q(ville__icontains=ville_param))
-    # Filtre geolocalisation avec rayon adaptatif national CI :
-    # si radius_km est absent ou == 'auto', paliers 5 -> 15 -> 30 -> 50 -> 150 -> 500 km.
+    # Filtre geolocalisation strict : rayon borne entre 20 et 25 km max (defaut 25 km).
     lat = request.GET.get("lat")
     lon = request.GET.get("lon")
     radius_km = request.GET.get("radius_km")
-    RADIUS_STEPS_KM = [5, 15, 30, 50, 150, 500]
+    max_cap_km = _geo_cap_km()
+    RADIUS_STEPS_KM = [5, 10, 15, 20, int(max_cap_km)]
     is_adaptive = bool(lat and lon and (not radius_km or str(radius_km).lower() == "auto"))
-    if lat and lon:
+    if lat and lon and not ville_param:
         try:
             client_lat = float(lat)
             client_lon = float(lon)
-            if is_adaptive:
-                # Couverture nationale Cote d'Ivoire (sans couper a 50 km)
-                qs = qs.filter(
-                    Q(
-                        latitude__isnull=False,
-                        longitude__isnull=False,
-                        latitude__gte=4.0,
-                        latitude__lte=11.0,
-                        longitude__gte=-9.0,
-                        longitude__lte=-2.0,
-                    )
-                    | Q(latitude__isnull=True)
-                    | Q(longitude__isnull=True)
-                )
-            else:
-                max_radius = float(radius_km)
-                lat_float = float(lat)
-                lon_float = float(lon)
-                approx_deg = max_radius / 111.0
-                qs = qs.filter(
-                    Q(
-                        latitude__isnull=False,
-                        longitude__isnull=False,
-                        latitude__gte=lat_float - approx_deg,
-                        latitude__lte=lat_float + approx_deg,
-                        longitude__gte=lon_float - approx_deg,
-                        longitude__lte=lon_float + approx_deg,
-                    )
-                    | Q(latitude__isnull=True)
-                    | Q(longitude__isnull=True)
-                )
+            effective_cap = max_cap_km if is_adaptive else min(float(radius_km), max_cap_km)
+            approx_deg = effective_cap / 111.0
+            qs = qs.filter(
+                latitude__isnull=False,
+                longitude__isnull=False,
+                latitude__gte=client_lat - approx_deg,
+                latitude__lte=client_lat + approx_deg,
+                longitude__gte=client_lon - approx_deg,
+                longitude__lte=client_lon + approx_deg,
+            )
         except (ValueError, TypeError):
             pass
 
@@ -5458,8 +5498,10 @@ def api_client_prestataires(request):
                 if p.tarif_horaire is not None
                 else None,
                 "disponible": p.disponible,
-                "latitude": p.latitude,
-                "longitude": p.longitude,
+                "latitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "cli")[0],
+                "longitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "cli")[1],
+                "coords_blurred": bool(p.latitude is not None and p.longitude is not None),
+                "blur_radius_m": 400 if (p.latitude is not None and p.longitude is not None) else 0,
                 "distance_km": round(dist_km, 1) if dist_km is not None else None,
                 "category_nom": (p.category.nom if p.category_id else "") or "",
                 "category_icone_slug": (p.category.icone_slug or "").strip()
@@ -5530,22 +5572,36 @@ def api_client_prestataires(request):
     for it in items:
         it.pop("_eff_dist", None)
 
-    # Rayon adaptatif : choisir le plus petit palier non vide
+    # Rayon adaptatif borne a 20-25 km : si vide dans les 25 km, capture besoin differe.
     radius_used = None
-    if is_adaptive:
-        gps_items = [it for it in items if it.get("distance_km") is not None]
-        nogps_items = [it for it in items if it.get("distance_km") is None]
+    out_of_zone = False
+    if is_adaptive and not ville_param:
+        gps_items = [
+            it for it in items
+            if it.get("distance_km") is not None and it["distance_km"] <= max_cap_km
+        ]
         for step in RADIUS_STEPS_KM:
             within = [it for it in gps_items if it["distance_km"] <= step]
             if within:
                 radius_used = step
-                items = within + nogps_items
+                items = within
                 break
         if radius_used is None:
-            radius_used = RADIUS_STEPS_KM[-1]
-            items = gps_items + nogps_items
+            radius_used = int(max_cap_km)
+            items = []
+            out_of_zone = True
+    elif lat and lon and not ville_param:
+        try:
+            radius_used = min(float(radius_km), max_cap_km) if radius_km else max_cap_km
+        except (ValueError, TypeError):
+            radius_used = max_cap_km
+        items = [
+            it for it in items
+            if it.get("distance_km") is not None and it["distance_km"] <= radius_used
+        ]
+        out_of_zone = len(items) == 0
     elif max_radius_f:
-        radius_used = max_radius_f
+        radius_used = min(max_radius_f, max_cap_km)
 
     total_filtered = len(items)
     offset = (page - 1) * page_size
@@ -5560,6 +5616,9 @@ def api_client_prestataires(request):
         "radius_used": radius_used,
         "radius_adaptive": is_adaptive,
         "radius_steps": RADIUS_STEPS_KM,
+        "max_radius_km": int(max_cap_km),
+        "out_of_zone": out_of_zone,
+        "deferred_capture": out_of_zone,
     })
 
 
@@ -5713,8 +5772,10 @@ def api_client_prestataire_detail(request, pk):
             "is_premium": bool(p.is_premium),
             "premium_tier": (p.premium_tier if p.is_premium else "standard"),
             "premium_badge": _premium_badge_label(p),
-            "latitude": p.latitude,
-            "longitude": p.longitude,
+            "latitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "detail")[0],
+            "longitude": _blur_provider_coords(p.latitude, p.longitude, p.id, "detail")[1],
+            "coords_blurred": bool(p.latitude is not None and p.longitude is not None),
+            "blur_radius_m": 400 if (p.latitude is not None and p.longitude is not None) else 0,
             "photo_portrait_url": _safe_photo_url(p.photo_portrait_url or "", request),
             "portfolio_photos": p.portfolio_photos or [],
             "avis": avis,
@@ -6687,6 +6748,50 @@ def api_prestataire_register(request):
     if cni_recto_url and not cni_url:
         cni_url = cni_recto_url
 
+    casier_url = _safe_media_url(payload.get("casier_judiciaire_url", ""))
+    if not casier_url:
+        _cas_b64 = payload.get("casier_judiciaire_b64") or ""
+        if isinstance(_cas_b64, str) and _cas_b64.startswith("data:"):
+            casier_url = _decode_and_save_media(_cas_b64, "casiers", "casier")
+    ref_nom = str(payload.get("reference_contact_nom") or "").strip()[:120]
+    ref_tel = str(payload.get("reference_contact_tel") or "").strip()[:32]
+    _cni_expiry_raw = str(payload.get("cni_expiry") or "").strip()
+    _cni_expiry_date = None
+    if _cni_expiry_raw:
+        try:
+            from datetime import date as _reg_date
+            _cni_expiry_date = _reg_date.fromisoformat(_cni_expiry_raw)
+        except ValueError:
+            _cni_expiry_date = None
+    _casier_date_raw = str(payload.get("casier_date_emission") or "").strip()
+    _casier_date_obj = None
+    if _casier_date_raw:
+        try:
+            from datetime import date as _cas_date
+            _casier_date_obj = _cas_date.fromisoformat(_casier_date_raw)
+        except ValueError:
+            _casier_date_obj = None
+    _cni_mrz_text = str(payload.get("cni_mrz") or "").strip()[:120]
+    _reg_mode_check = str(payload.get("mode") or "full").strip().lower()
+    _regime_kyc_cat = (getattr(cat_obj, "regime_kyc", "STANDARD_TERRAIN") if cat_obj else "STANDARD_TERRAIN") or "STANDARD_TERRAIN"
+    if _regime_kyc_cat == "SENSIBLE_CASIER" and _reg_mode_check != "express" and (_cni_recto_url or cni_url or selfie_url):
+        if not casier_url:
+            return JsonResponse(
+                {
+                    "error": "casier_judiciaire_required",
+                    "message": "Metier sensible : le casier judiciaire (< 3 mois) est obligatoire.",
+                },
+                status=400,
+            )
+        if not ref_nom or not ref_tel:
+            return JsonResponse(
+                {
+                    "error": "reference_contact_required",
+                    "message": "Metier sensible : nom et telephone d'une personne de reference obligatoires.",
+                },
+                status=400,
+            )
+
     auth_header = request.headers.get("Authorization", "")
     user_id = None
     pl = None
@@ -6777,8 +6882,35 @@ def api_prestataire_register(request):
         )
 
     # ── Moteur KYC automatique ────────────────────────────────────────────────
-    # On utilise les b64 bruts du payload (avant conversion en fichier disque)
-    # pour alimenter le moteur sans re-lire le fichier sauvegardé.
+    # Sauvegarder les champs KYC complementaires (CNI, MRZ, casier, references)
+    _kyc_extra_fields = []
+    if casier_url:
+        provider.casier_judiciaire_url = casier_url
+        _kyc_extra_fields.append("casier_judiciaire_url")
+    if _casier_date_obj:
+        provider.casier_date_emission = _casier_date_obj
+        _kyc_extra_fields.append("casier_date_emission")
+    if ref_nom:
+        provider.reference_contact_nom = ref_nom
+        _kyc_extra_fields.append("reference_contact_nom")
+    if ref_tel:
+        provider.reference_contact_tel = ref_tel
+        _kyc_extra_fields.append("reference_contact_tel")
+    if str(payload.get("cni_number") or "").strip():
+        provider.kyc_cni_number = str(payload.get("cni_number") or "").strip()[:80]
+        _kyc_extra_fields.append("kyc_cni_number")
+    if _cni_expiry_date:
+        provider.kyc_cni_expiry = _cni_expiry_date
+        _kyc_extra_fields.append("kyc_cni_expiry")
+    if _cni_mrz_text:
+        provider.kyc_cni_mrz = _cni_mrz_text
+        _kyc_extra_fields.append("kyc_cni_mrz")
+    if _regime_kyc_cat == "SENSIBLE_CASIER":
+        provider.whatsapp_interview_requested = True
+        _kyc_extra_fields.append("whatsapp_interview_requested")
+    if _kyc_extra_fields:
+        provider.save(update_fields=_kyc_extra_fields)
+
     _cni_recto_b64  = payload.get("cni_recto_b64") or payload.get("cni_b64") or ""
     _cni_verso_b64  = payload.get("cni_verso_b64") or ""
     _selfie_b64     = payload.get("photo_portrait_b64") or payload.get("selfie_b64") or ""
@@ -6805,6 +6937,10 @@ def api_prestataire_register(request):
                 hash_recto=_sha256_b64(_cni_recto_b64) if _cni_recto_b64 else "",
                 hash_verso=_sha256_b64(_cni_verso_b64) if _cni_verso_b64 else "",
                 hash_selfie=_sha256_b64(_selfie_b64) if _selfie_b64 else "",
+                cni_expiry=_cni_expiry_date,
+                mrz_text=_cni_mrz_text,
+                provider_id=provider.id,
+                provider_name=provider.nom,
             )
             provider.auto_check_score  = verification.score
             provider.auto_check_result = verification.to_dict()
@@ -7107,6 +7243,18 @@ def api_prestataire_requests(request):
                 else None,
                 "prestation_terminee_at": item.prestation_terminee_at.isoformat()
                 if item.prestation_terminee_at
+                else None,
+                "arrival_qr_verified": bool(getattr(item, "arrival_qr_verified", False)),
+                "garantie_active": bool(getattr(item, "garantie_active", False)),
+                "en_route_notified_at": item.en_route_notified_at.isoformat()
+                if getattr(item, "en_route_notified_at", None)
+                else None,
+                "en_route_confirmed_at": item.en_route_confirmed_at.isoformat()
+                if getattr(item, "en_route_confirmed_at", None)
+                else None,
+                "preuve_video_cloture_url": getattr(item, "preuve_video_cloture_url", "") or "",
+                "cloture_countdown_end_at": item.cloture_countdown_end_at.isoformat()
+                if getattr(item, "cloture_countdown_end_at", None)
                 else None,
                 "bookingId": item.id,
             }
@@ -8009,6 +8157,7 @@ def api_prestataire_me(request):
     }
 
     from .views_verify import build_wallet_qr_url
+    from .models import PlatformConfig as _PC_me
 
     return JsonResponse(
         {
@@ -8078,6 +8227,11 @@ def api_prestataire_me(request):
                 # devis l'affiche au lieu d'un 18% figé.
                 "commission_rate_effective": _commission_rate_pct_for(prov),
                 "solde_wallet_fcfa": int(_safe_decimal(getattr(prov, "solde_fcfa", 0)).quantize(Decimal("1"))),
+                "en_periode_probatoire": bool(getattr(prov, "en_periode_probatoire", False)),
+                "probation_missions_validees": int(getattr(prov, "probation_missions_validees", 0) or 0),
+                "probation_missions_requises": int(getattr(_PC_me.get_solo(), "probation_missions_requises", 5) or 5),
+                "is_task_force_b2b": bool(getattr(prov, "is_task_force_b2b", False)),
+                "bonus_reduction_fcfa": int(_safe_decimal(getattr(prov, "bonus_reduction_fcfa", 0)).quantize(Decimal("1"))),
             },
             "stats": {
                 "reservations_total": _reservations_total,
@@ -8876,12 +9030,53 @@ def api_client_declare_cash(request, reference):
         )
     if res.cash_client_declared_at:
         return JsonResponse({"error": "already_declared"}, status=400)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    from .services.escrow_service import EscrowService
+    _q_cash = EscrowService.quote(res)
+    expected_cash = (
+        _q_cash.cash_remainder
+        if _q_cash.devis_id
+        else (res.montant_restant or parse_money_amount(res.montant))
+    )
+    amount_raw = body.get("amount_fcfa")
+    if amount_raw is None:
+        amount_raw = body.get("montant_fcfa") if "montant_fcfa" in body else body.get("amount")
+    if _q_cash.devis_id and amount_raw is None:
+        return JsonResponse(
+            {
+                "error": "amount_fcfa_required",
+                "expected_cash_fcfa": int(expected_cash),
+                "message": "Veuillez confirmer le montant exact en especes prevu au devis.",
+            },
+            status=400,
+        )
+    submitted_dec = None
+    if amount_raw is not None:
+        try:
+            submitted_dec = Decimal(str(amount_raw))
+        except Exception:
+            return JsonResponse({"error": "invalid_amount_fcfa"}, status=400)
+        if abs(submitted_dec - expected_cash) > Decimal("1"):
+            return JsonResponse(
+                {
+                    "error": "cash_amount_mismatch",
+                    "expected_cash_fcfa": int(expected_cash),
+                    "submitted_fcfa": str(submitted_dec),
+                    "message": "Le montant saisi doit correspondre exactement au montant prevu au devis.",
+                },
+                status=400,
+            )
     with transaction.atomic():
         res.cash_client_declared_at = timezone.now()
+        res.cash_client_declared_amount = submitted_dec if submitted_dec is not None else expected_cash
         res.cash_flow_status = Reservation.CashFlowStatus.PENDING_PRESTATAIRE
         res.save(
             update_fields=[
                 "cash_client_declared_at",
+                "cash_client_declared_amount",
                 "cash_flow_status",
             ]
         )
@@ -8912,7 +9107,11 @@ def api_client_declare_cash(request, reference):
                 )
             except Exception:
                 pass
-    return JsonResponse({"ok": True, "cash_flow_status": res.cash_flow_status})
+    return JsonResponse({
+        "ok": True,
+        "cash_flow_status": res.cash_flow_status,
+        "expected_cash_fcfa": int(expected_cash),
+    })
 
 
 @csrf_exempt
@@ -8943,24 +9142,81 @@ def api_prestataire_confirm_cash(request, reference):
         )
     if res.cash_prestataire_confirmed_at:
         return JsonResponse({"error": "already_confirmed"}, status=400)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    from .services.escrow_service import EscrowService
+    _q_cash = EscrowService.quote(res)
+    expected_cash = (
+        _q_cash.cash_remainder
+        if _q_cash.devis_id
+        else (res.montant_restant or parse_money_amount(res.montant))
+    )
+    amount_raw = body.get("amount_fcfa")
+    if amount_raw is None:
+        amount_raw = body.get("montant_fcfa") if "montant_fcfa" in body else body.get("amount")
+    if _q_cash.devis_id and amount_raw is None:
+        return JsonResponse(
+            {
+                "error": "amount_fcfa_required",
+                "expected_cash_fcfa": int(expected_cash),
+                "message": "Veuillez confirmer le montant exact recu en especes prevu au devis.",
+            },
+            status=400,
+        )
+    submitted_dec = None
+    if amount_raw is not None:
+        try:
+            submitted_dec = Decimal(str(amount_raw))
+        except Exception:
+            return JsonResponse({"error": "invalid_amount_fcfa"}, status=400)
+        if abs(submitted_dec - expected_cash) > Decimal("1"):
+            return JsonResponse(
+                {
+                    "error": "cash_amount_mismatch",
+                    "expected_cash_fcfa": int(expected_cash),
+                    "submitted_fcfa": str(submitted_dec),
+                    "message": "Le montant confirme differe du montant exact prevu au devis.",
+                },
+                status=400,
+            )
+        if (
+            res.cash_client_declared_amount is not None
+            and abs(submitted_dec - res.cash_client_declared_amount) > Decimal("1")
+        ):
+            return JsonResponse(
+                {
+                    "error": "cash_amount_mismatch",
+                    "expected_cash_fcfa": int(expected_cash),
+                    "client_declared_fcfa": str(res.cash_client_declared_amount),
+                    "submitted_fcfa": str(submitted_dec),
+                },
+                status=400,
+            )
+    confirmed_amount = submitted_dec if submitted_dec is not None else expected_cash
     if not res.cash_client_declared_at and res.cash_flow_status == Reservation.CashFlowStatus.PENDING_PRESTATAIRE:
         res.cash_prestataire_confirmed_at = timezone.now()
+        res.cash_prestataire_confirmed_amount = confirmed_amount
         res.cash_flow_status = Reservation.CashFlowStatus.PENDING_ADMIN
-        res.save(update_fields=["cash_prestataire_confirmed_at", "cash_flow_status"])
-        return JsonResponse({"ok": True, "cash_flow_status": res.cash_flow_status})
-    # Les deux parties ont confirmé (client a remis, presta a reçu) → auto-
-    # validation sans admin.
+        res.save(update_fields=[
+            "cash_prestataire_confirmed_at",
+            "cash_prestataire_confirmed_amount",
+            "cash_flow_status",
+        ])
+        return JsonResponse({
+            "ok": True,
+            "cash_flow_status": res.cash_flow_status,
+            "expected_cash_fcfa": int(expected_cash),
+        })
+    # Les deux parties ont confirme (client a remis, presta a recu) avec montant exact.
     with transaction.atomic():
         res.cash_prestataire_confirmed_at = timezone.now()
+        res.cash_prestataire_confirmed_amount = confirmed_amount
         res.cash_admin_validated_at = timezone.now()
         res.cash_flow_status = Reservation.CashFlowStatus.VALIDATED
         res.solde_valide = True
         ref_pay = f"PAY-CASH-{res.reference}"
-        # Le presta a recu en CASH le solde especes (= net - eventuel surplus minimum en ligne).
-        # La commission a deja ete encaissee en ligne via l'acompte especes -> ici commission = 0
-        # pour ne PAS la compter deux fois. montant = cash reellement recu.
-        from .services.escrow_service import EscrowService
-        _q_cash = EscrowService.quote(res)
         commission_val = _q_cash.commission_montant if _q_cash.devis_id else (res.commission or Decimal("0"))
         if _q_cash.devis_id:
             net_cash = _q_cash.cash_remainder
@@ -8987,8 +9243,8 @@ def api_prestataire_confirm_cash(request, reference):
             payment.valide_par_admin = True
             payment.save(update_fields=["etat", "valide_par_admin"])
         res.save(update_fields=[
-            "cash_prestataire_confirmed_at", "cash_admin_validated_at",
-            "cash_flow_status", "solde_valide", "commission",
+            "cash_prestataire_confirmed_at", "cash_prestataire_confirmed_amount",
+            "cash_admin_validated_at", "cash_flow_status", "solde_valide", "commission",
         ])
         # Enregistrer la commission en PlatformRevenue et crediter
         # le surplus eventuel dans le wallet du prestataire
@@ -9003,9 +9259,9 @@ def api_prestataire_confirm_cash(request, reference):
             from .services.referral_service import ReferralService
             FideliteService.award_for_reservation(res)
             if res.client_user_id:
-                ReferralService.validate_first_booking_reward(res.client_user)
+                ReferralService.validate_first_booking_reward(res.client_user, reservation=res)
             if res.assigned_provider_id and getattr(res.assigned_provider, "user_id", None):
-                ReferralService.validate_first_booking_reward(res.assigned_provider.user)
+                ReferralService.validate_first_booking_reward(res.assigned_provider.user, reservation=res)
         except Exception:
             logger.warning("fidelite/referral award cash %s failed", res.reference, exc_info=True)
     # Reçu détaillé au prestataire : preuve + traçabilité (montant total,
@@ -9158,12 +9414,19 @@ def api_admin_provider_detail(request, provider_id):
     reason = str(payload.get("refusal_reason") or payload.get("reason") or "").strip()[:2000]
     fields = []
     if next_status:
+        if next_status == Provider.Status.VALID:
+            from .kyc_engine import can_approve_provider_for_regime
+            ok_reg, err_reg = can_approve_provider_for_regime(prov, force_without_kyc=True)
+            if not ok_reg:
+                return JsonResponse({"error": "kyc_regime_incomplete", "detail": err_reg}, status=400)
         prov.statut = next_status
         fields.append("statut")
         if next_status == Provider.Status.VALID:
             prov.is_approved = True
             prov.refusal_reason = ""
             fields += ["is_approved", "refusal_reason"]
+            if prov.user_id:
+                User.objects.filter(pk=prov.user_id).update(is_active=True)
         elif next_status == Provider.Status.REFUSED:
             prov.is_approved = False
             fields.append("is_approved")
@@ -10385,14 +10648,59 @@ def api_prestataire_terminer_intervention(request, reference):
             status=400,
         )
 
-    # Le prestataire déclare les travaux terminés → on passe en « En attente
-    # client » (le CLIENT doit ensuite confirmer la prestation, ce qui fera
-    # passer en « Terminee »). On NE saute PAS directement à « Terminee ».
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+
+    video_url = (body.get("preuve_video_url") or res.preuve_video_cloture_url or "").strip()
+    try:
+        duree_sec = int(body.get("duree_sec") or res.preuve_video_cloture_duree_sec or 0)
+    except (TypeError, ValueError):
+        duree_sec = 0
+    photos_apres = body.get("photos_apres")
+    if isinstance(photos_apres, list) and photos_apres:
+        res.photos_apres = [str(u).strip() for u in photos_apres if isinstance(u, str) and str(u).strip()][:20]
+
+    has_video = bool(video_url)
+    has_photos = bool(res.photos_apres or res.preuve_photos)
+    if not has_video and not has_photos:
+        return JsonResponse(
+            {
+                "error": "preuve_cloture_requise",
+                "message": "Veuillez joindre une video (10s min.) ou des photos de cloture avant de terminer.",
+            },
+            status=400,
+        )
+    if has_video and duree_sec and duree_sec < 10:
+        return JsonResponse(
+            {
+                "error": "video_trop_courte",
+                "message": "La video de preuve de cloture doit durer au moins 10 secondes.",
+            },
+            status=400,
+        )
+
+    cfg = PlatformConfig.get_solo()
+    countdown_hours = int(getattr(cfg, "escrow_auto_confirm_hours", 48) or 48)
+    now = timezone.now()
+    countdown_end = now + timezone.timedelta(hours=countdown_hours)
+
+    extra_done = {
+        "prestation_terminee_at": now,
+        "cloture_countdown_end_at": countdown_end,
+    }
+    if video_url:
+        extra_done["preuve_video_cloture_url"] = video_url[:500]
+        extra_done["preuve_video_cloture_duree_sec"] = max(10, duree_sec) if video_url else duree_sec
+    if isinstance(photos_apres, list) and photos_apres:
+        extra_done["photos_apres"] = res.photos_apres
+
     is_valid, allowed = transition_reservation(
         res,
         "En attente client",
         request=request,
-        extra_fields={"prestation_terminee_at": timezone.now()},
+        extra_fields=extra_done,
     )
     if not is_valid:
         return JsonResponse(
@@ -10402,12 +10710,101 @@ def api_prestataire_terminer_intervention(request, reference):
 
     _schedule(
         [res.client_user_id] if res.client_user_id else [],
-        "Travaux terminés",
-        f"{provider.nom} a terminé l'intervention. Veuillez confirmer la prestation.",
-        {"type": "intervention.finished", "reference": res.reference},
+        "Travaux termines",
+        f"{provider.nom} a termine l'intervention (compte a rebours {countdown_hours}h actif).",
+        {
+            "type": "intervention.finished",
+            "reference": res.reference,
+            "cloture_countdown_end_at": countdown_end.isoformat(),
+        },
     )
 
-    return JsonResponse({"ok": True, "statut": res.statut})
+    return JsonResponse({
+        "ok": True,
+        "statut": res.statut,
+        "cloture_countdown_end_at": countdown_end.isoformat(),
+        "countdown_hours": countdown_hours,
+        "preuve_video_cloture_url": res.preuve_video_cloture_url or "",
+    })
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_api_auth(["prestataire", "admin"])
+def api_prestataire_confirm_en_route(request, reference):
+    """Confirme la mise en route de l'artisan (filet anti-abandon H-45 / H-30)."""
+    _bootstrap_data()
+    res = Reservation.objects.filter(reference=reference).first()
+    if not res:
+        return JsonResponse({"error": "not_found"}, status=404)
+    if request.api_role != "admin":
+        provider = _prestataire_provider_for_user(request.api_user_id)
+        if not provider or res.assigned_provider_id != provider.id:
+            return JsonResponse({"error": "not_authorized"}, status=403)
+    if not res.en_route_confirmed_at:
+        res.en_route_confirmed_at = timezone.now()
+        res.save(update_fields=["en_route_confirmed_at"])
+    if res.client_user_id:
+        _schedule(
+            [res.client_user_id],
+            "Artisan en route",
+            f"Votre artisan {res.prestataire or ''} a confirme son depart.",
+            {"type": "provider.en_route", "reference": res.reference},
+        )
+    return JsonResponse({
+        "ok": True,
+        "reference": res.reference,
+        "en_route_confirmed_at": res.en_route_confirmed_at.isoformat(),
+    })
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def api_client_deferred_demand(request):
+    """Enregistre un besoin differe lorsque le client est hors rayon strict 20-25 km."""
+    from .models import DeferredDemand
+    from .auth import verify_token
+
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+
+    user_id = None
+    auth_h = request.META.get("HTTP_AUTHORIZATION", "")
+    if auth_h.startswith("Bearer "):
+        tok = auth_h[7:].strip()
+        payload_tok = verify_token(tok)
+        if payload_tok and payload_tok.get("uid"):
+            user_id = payload_tok["uid"]
+
+    ville = (body.get("ville") or "").strip()[:120]
+    commune = (body.get("commune") or "").strip()[:120]
+    from .text_utils import mask_contacts
+    description = mask_contacts((body.get("description") or "").strip())[:1000]
+    contact_phone = (body.get("contact_phone") or body.get("telephone") or "").strip()[:30]
+    cat_id = body.get("category_id")
+    if not description and not ville and not commune:
+        return JsonResponse({"error": "description_ou_ville_requise"}, status=400)
+
+    def _flt(val):
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    demand = DeferredDemand.objects.create(
+        client_user_id=user_id,
+        category_id=int(cat_id) if str(cat_id).isdigit() else None,
+        ville=ville,
+        commune=commune,
+        latitude=_flt(body.get("latitude")),
+        longitude=_flt(body.get("longitude")),
+        distance_min_km=_flt(body.get("distance_min_km")),
+        description=description,
+        contact_phone=contact_phone,
+    )
+    return JsonResponse({"ok": True, "id": demand.id, "ville": demand.ville, "commune": demand.commune}, status=201)
 
 
 @csrf_exempt
@@ -10550,9 +10947,9 @@ def api_client_confirmer_travaux(request, reference):
 
             FideliteService.award_for_reservation(res)
             if res.client_user_id:
-                ReferralService.validate_first_booking_reward(res.client_user)
+                ReferralService.validate_first_booking_reward(res.client_user, reservation=res)
             if res.assigned_provider_id and getattr(res.assigned_provider, "user_id", None):
-                ReferralService.validate_first_booking_reward(res.assigned_provider.user)
+                ReferralService.validate_first_booking_reward(res.assigned_provider.user, reservation=res)
         except Exception:
             logger.warning("fidelite/referral award %s failed", res.reference, exc_info=True)
 
@@ -10951,13 +11348,23 @@ def api_prestataire_create_devis(request, reference):
                 remise_val = Decimal("0")
             if remise_val > sous_total:
                 remise_val = sous_total
-            net_ttc = sous_total - remise_val
-            devis.sous_total = sous_total
+            f_mode = str(payload.get("fournitures_mode") or "SEQUESTRE").strip().upper()
+            if f_mode not in ("SEQUESTRE", "QUINCAILLERIE"):
+                f_mode = "SEQUESTRE"
+            hp_id = payload.get("hardware_partner_id")
+            if hp_id and str(hp_id).isdigit():
+                from .models import HardwarePartner
+                devis.hardware_partner = HardwarePartner.objects.filter(pk=int(hp_id), actif=True).first()
+                if devis.hardware_partner:
+                    f_mode = "QUINCAILLERIE"
+            devis.fournitures_mode = f_mode
             devis.remise = remise_val
-            devis.total_ttc = net_ttc
-            devis.commission_montant = (net_ttc * Decimal(commission_rate) / Decimal("100")).quantize(Decimal("1"))
             devis.statut = Devis.Statut.ENVOYE
+            # `devis.save()` applique la regle d'or Devis Scinde (0% sur FOURNITURE,
+            # commission split 12% pro + 6% frais garantie client sur MAIN_OEUVRE).
             devis.save()
+            devis.refresh_from_db()
+            net_ttc = devis.total_ttc
             # Un devis ferme périme les estimations antérieures (évite le doublon
             # côté client).
             Devis.objects.filter(
@@ -11062,10 +11469,18 @@ def api_prestataire_create_devis(request, reference):
                 "heure_debut": str(devis.heure_debut) if devis.heure_debut else None,
                 "heure_fin": str(devis.heure_fin) if devis.heure_fin else None,
                 "sous_total": float(devis.sous_total),
+                "total_fournitures": float(getattr(devis, "total_fournitures", 0) or 0),
+                "total_main_oeuvre": float(getattr(devis, "total_main_oeuvre", 0) or 0),
                 "remise": float(getattr(devis, "remise", 0) or 0),
+                "commission_rate": devis.commission_rate,
+                "commission_part_pro_pct": float(getattr(devis, "commission_part_pro_pct", 12) or 12),
+                "frais_garantie_client_pct": float(getattr(devis, "frais_garantie_client_pct", 6) or 6),
+                "commission_pro_montant": float(getattr(devis, "commission_pro_montant", 0) or 0),
+                "frais_garantie_client_montant": float(getattr(devis, "frais_garantie_client_montant", 0) or 0),
                 "commission_montant": float(devis.commission_montant),
+                "fournitures_mode": getattr(devis, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE",
                 "total_ttc": float(devis.total_ttc),
-                "net_prestataire": float(devis.total_ttc - devis.commission_montant),
+                "net_prestataire": float(devis.net_prestataire),
                 "statut": devis.statut,
                 "est_estimation": devis.est_estimation,
                 "prix_min": float(devis.prix_min),
@@ -11156,9 +11571,16 @@ def api_reservation_devis(request, reference):
                 "heure_debut": str(devis.heure_debut) if devis.heure_debut else None,
                 "heure_fin": str(devis.heure_fin) if devis.heure_fin else None,
                 "sous_total": float(devis.sous_total),
+                "total_fournitures": float(getattr(devis, "total_fournitures", 0) or 0),
+                "total_main_oeuvre": float(getattr(devis, "total_main_oeuvre", 0) or 0),
                 "remise": float(devis.remise or 0),
                 "commission_rate": devis.commission_rate,
+                "commission_part_pro_pct": float(getattr(devis, "commission_part_pro_pct", 12) or 12),
+                "frais_garantie_client_pct": float(getattr(devis, "frais_garantie_client_pct", 6) or 6),
+                "commission_pro_montant": float(getattr(devis, "commission_pro_montant", 0) or 0),
+                "frais_garantie_client_montant": float(getattr(devis, "frais_garantie_client_montant", 0) or 0),
                 "commission_montant": float(devis.commission_montant),
+                "fournitures_mode": getattr(devis, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE",
                 "total_ttc": float(devis.total_ttc),
                 "net_prestataire": float(devis.net_prestataire),
                 "note_prestataire": devis.note_prestataire,
@@ -11257,17 +11679,16 @@ def api_client_accept_devis(request, reference):
         # 2. Caution deductible : si une caution de visite a ete reglee, on la
         # deduit une seule fois du montant a payer.
         from decimal import Decimal as _D2, ROUND_HALF_UP as _RHU
+        from .services.escrow_service import _compute_devis_bases
         final_montant = _D2(str(devis.total_ttc or 0))
         if res.caution_payee and not res.caution_deduite and res.caution_montant:
-            final_montant = final_montant - _D2(str(res.caution_montant))
-            if final_montant < _D2("0"):
-                final_montant = _D2("0")
             res.caution_deduite = True
             update_fields.append("caution_deduite")
 
-        # 3. Commission reconciliee sur le reste reel apres caution (coherente avec EscrowService).
-        comm_rate_pct = _D2(str(devis.commission_rate or 18))
-        reconciled_comm = (final_montant * comm_rate_pct / _D2("100")).quantize(_D2("1"), rounding=_RHU)
+        # 3. Bases scindees reconciliees (0% fournitures, split 12%+6% sur main d'oeuvre)
+        _bases = _compute_devis_bases(res, devis)
+        final_montant = _bases["total_client_brut"]
+        reconciled_comm = _bases["commission_totale"]
 
         # 4. Fidelite & parrainage client (BABIFIX absorbe dans sa commission,
         # le net prestataire reste 100 % intact). Applique pour Mobile Money ET Especes.

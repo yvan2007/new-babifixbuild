@@ -327,7 +327,7 @@ _EDITORIAL_CATALOG = [
 def _enrich_vitrine_categories(raw_categories):
     """Construit la sélection éditoriale pour la vitrine et le téléphone flottant."""
     raw_list = raw_categories if isinstance(raw_categories, list) else []
-    total_count = max(len(raw_list), 42)
+    total_count = max(len(raw_list), 77)
 
     enriched = []
     used_specs = set()
@@ -741,6 +741,18 @@ def creer_un_compte(request):
         {
             "active_page": "creer_compte",
             "page_title": "Créer un compte BABIFIX",
+        },
+    )
+
+
+def entreprises_b2b(request):
+    """Page vitrine dediee B2B (Residences meublees, Hotels, Agences immobilieres)."""
+    return render(
+        request,
+        "vitrine/entreprises_b2b.html",
+        {
+            "active_page": "b2b",
+            "page_title": "BABIFIX B2B · Task Force Résidences, Hôtels & Agences",
         },
     )
 

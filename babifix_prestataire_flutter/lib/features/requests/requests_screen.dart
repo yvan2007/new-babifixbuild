@@ -2447,9 +2447,62 @@ class _RequestsScreenState extends State<RequestsScreen> {
 
   Future<bool> _confirmCashPayment(_RequestItem item) async {
     try {
+      int expected = int.tryParse(item.amount.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      try {
+        final qResp = await babifixAuthGet(
+          '/api/paiements/escrow/quote/${Uri.encodeComponent(item.reference)}/',
+        );
+        if (qResp.statusCode == 200) {
+          final qData = jsonDecode(qResp.body) as Map<String, dynamic>;
+          final rem = (qData['cash_remainder'] as num?)?.round();
+          if (rem != null && rem > 0) expected = rem;
+        }
+      } catch (_) {}
+      if (!mounted) return false;
+      final amtCtl = TextEditingController(text: expected > 0 ? '$expected' : '');
+      final confirmedAmt = await showDialog<int>(
+        context: context,
+        builder: (ctx) => AlertDialog.adaptive(
+          title: const Text('Confirmation montant espèces'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Montant exact attendu au devis : ${expected > 0 ? "$expected FCFA" : item.amount}.',
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: amtCtl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Montant exact reçu (FCFA)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Annuler'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final val = int.tryParse(amtCtl.text.replaceAll(RegExp(r'[^0-9]'), ''));
+                Navigator.pop(ctx, val);
+              },
+              child: const Text('Confirmer exact'),
+            ),
+          ],
+        ),
+      );
+      if (confirmedAmt == null || confirmedAmt <= 0) return false;
       final res = await babifixAuthPost(
         '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/cash-confirm',
-        body: '{}',
+        body: jsonEncode({'amount_fcfa': confirmedAmt}),
       );
       if (res.statusCode == 200) {
         if (mounted) {

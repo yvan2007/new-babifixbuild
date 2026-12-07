@@ -389,6 +389,10 @@ class DevisCardWidget extends StatelessWidget {
         commissionMontant: devis.commissionMontant,
         totalTtc: devis.totalTtc,
         netPrestataire: devis.netPrestataire,
+        totalFournitures: devis.totalFournitures,
+        totalMainOeuvre: devis.totalMainOeuvre,
+        fraisGarantieClient: devis.fraisGarantieClientMontant,
+        commissionProMontant: devis.commissionProMontant,
         compact: compact,
       ),
     );
@@ -427,6 +431,10 @@ class MoneyBreakdownWidget extends StatelessWidget {
   final double commissionMontant;
   final double totalTtc;
   final double netPrestataire;
+  final double totalFournitures;
+  final double totalMainOeuvre;
+  final double fraisGarantieClient;
+  final double commissionProMontant;
   final bool compact;
   final bool showProviderNet;
 
@@ -438,6 +446,10 @@ class MoneyBreakdownWidget extends StatelessWidget {
     required this.commissionMontant,
     required this.totalTtc,
     required this.netPrestataire,
+    this.totalFournitures = 0,
+    this.totalMainOeuvre = 0,
+    this.fraisGarantieClient = 0,
+    this.commissionProMontant = 0,
     this.compact = false,
     this.showProviderNet = false,
   });
@@ -448,6 +460,7 @@ class MoneyBreakdownWidget extends StatelessWidget {
     final ink = BabifixDesign.textPrimaryOf(context);
     final muted = BabifixDesign.textMutedOf(context);
     final accent = isDark ? BabifixDesign.cyan : BabifixDesign.emeraldForest;
+    final hasSplit = totalFournitures > 0 || fraisGarantieClient > 0 || totalMainOeuvre > 0;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -460,15 +473,26 @@ class MoneyBreakdownWidget extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _row(context, 'Sous-total', fmtMoney(sousTotal), bold: false, ink: ink, muted: muted),
+          if (hasSplit) ...[
+            if (totalFournitures > 0)
+              _row(context, 'Ligne A · Pièces (0% comm.)', fmtMoney(totalFournitures), bold: false, ink: ink, muted: muted),
+            if (totalMainOeuvre > 0)
+              _row(context, 'Ligne B · Main d\'œuvre', fmtMoney(totalMainOeuvre), bold: false, ink: ink, muted: muted),
+            if (fraisGarantieClient > 0)
+              _row(context, 'Frais garantie client (6%)', fmtMoney(fraisGarantieClient), bold: false, ink: ink, muted: muted),
+          ] else ...[
+            _row(context, 'Sous-total', fmtMoney(sousTotal), bold: false, ink: ink, muted: muted),
+          ],
           if (remise > 0)
             _row(context, 'Remise', '- ${fmtMoney(remise)}',
                 color: isDark ? const Color(0xFF4ADE80) : BabifixDesign.emeraldTint, ink: ink, muted: muted),
           if (!compact || showProviderNet) ...[
             _row(
               context,
-              'Commission BABIFIX ($commissionRate%)',
-              '- ${fmtMoney(commissionMontant)}',
+              commissionProMontant > 0
+                  ? 'Part commission artisan'
+                  : 'Commission BABIFIX ($commissionRate%)',
+              '- ${fmtMoney(commissionProMontant > 0 ? commissionProMontant : commissionMontant)}',
               color: muted,
               ink: ink,
               muted: muted,
@@ -510,18 +534,28 @@ class MoneyBreakdownWidget extends StatelessWidget {
         children: [
           Expanded(
               child: Text(label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: big ? 14 : 12,
                     fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
                     color: color ?? muted,
                   ))),
-          Text(value,
-              style: TextStyle(
-                fontSize: big ? 16 : 13,
-                fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
-                color: color ?? ink,
-                fontFeatures: BabifixDesign.tabularFigures,
-              )),
+          const SizedBox(width: 8),
+          Flexible(
+            fit: FlexFit.loose,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(value,
+                  style: TextStyle(
+                    fontSize: big ? 16 : 13,
+                    fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                    color: color ?? ink,
+                    fontFeatures: BabifixDesign.tabularFigures,
+                  )),
+            ),
+          ),
         ],
       ),
     );

@@ -710,4 +710,9 @@ CELERY_BEAT_SCHEDULE = {
         "task": "adminpanel.tasks.expire_premium_subscriptions",
         "schedule": crontab(minute=15),
     },
+    # Filet anti-abandon artisan fantome H-45 / H-30 (toutes les 5 minutes)
+    "check-h45-h30-ghost-protocol": {
+        "task": "adminpanel.tasks.check_h45_h30_ghost_protocol",
+        "schedule": crontab(minute="*/5"),
+    },
 }

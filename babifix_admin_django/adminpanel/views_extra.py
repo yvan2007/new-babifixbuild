@@ -268,6 +268,13 @@ def api_admin_bulk_provider_action(request):
     for provider in providers:
         old_statut = provider.statut
         if action == "ACCEPT":
+            from .kyc_engine import can_approve_provider_for_regime
+            ok_approve, approve_err = can_approve_provider_for_regime(provider, force_without_kyc=True)
+            if not ok_approve:
+                return JsonResponse(
+                    {"error": "kyc_regime_incomplete", "detail": approve_err, "provider_id": provider.pk},
+                    status=400,
+                )
             has_docs = any(
                 bool((getattr(provider, attr, "") or "").strip())
                 for attr in ("cni_recto_url", "kyc_cni_recto_url", "cni_url", "selfie_url", "kyc_selfie_url")

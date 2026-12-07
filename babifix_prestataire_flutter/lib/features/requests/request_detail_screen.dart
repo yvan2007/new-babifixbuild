@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../babifix_design_system.dart';
@@ -1045,6 +1046,33 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                   statut: apiStatus,
                   scheduledDate: scheduledDate,
                 ),
+                // Filet H-45 En Route + QR Code dynamique Anti-Apprenti
+                if (apiStatus == 'Confirmee' ||
+                    apiStatus == 'Confirmée' ||
+                    apiStatus == 'DEVIS_ACCEPTE' ||
+                    apiStatus == 'INTERVENTION_EN_COURS') ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _confirmEnRoute(context),
+                          icon: const Icon(Icons.directions_run_rounded, size: 17),
+                          label: const Text('Je suis en route', overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () => _showArrivalQrSheet(context),
+                          icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+                          label: const Text('QR d\'arrivée', overflow: TextOverflow.ellipsis),
+                          style: FilledButton.styleFrom(backgroundColor: BabifixDesign.navy),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 // Bouton "Voir le journal client" : utile dès que la
                 // prestation est terminée pour comparer ce que le presta a
                 // déclaré et ce que le client en dit.
@@ -1417,6 +1445,82 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       showBabifixToast(context,
           type: BabifixToastType.error,
           message: 'Échec : ${userFriendlyError(e)}');
+    }
+  }
+
+  Future<void> _confirmEnRoute(BuildContext context) async {
+    try {
+      await ReservationApi.confirmEnRoute(reference);
+      if (!context.mounted) return;
+      showBabifixToast(
+        context,
+        type: BabifixToastType.success,
+        message: 'Départ confirmé ! Le client est notifié de votre arrivée.',
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      showBabifixToast(
+        context,
+        type: BabifixToastType.error,
+        message: userFriendlyError(e),
+      );
+    }
+  }
+
+  Future<void> _showArrivalQrSheet(BuildContext context) async {
+    _showLoader(context, 'Chargement du QR d\'arrivée...');
+    try {
+      final qr = await ReservationApi.arrivalQr(reference);
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      final qrPayload = (qr['verify_url'] ?? qr['arrival_qr_token'] ?? '').toString();
+      final tokenCode = (qr['pro_card_code'] ?? qr['arrival_qr_token'] ?? '').toString();
+      await showModalBottomSheet<void>(
+        context: context,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Protocole Anti-Apprenti : QR d\'arrivée',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Faites scanner ce QR au client à votre arrivée pour activer la garantie 7-14 jours et certifier votre présence.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                ),
+                const SizedBox(height: 16),
+                QrImageView(
+                  data: qrPayload,
+                  version: QrVersions.auto,
+                  size: 180,
+                ),
+                const SizedBox(height: 10),
+                SelectableText(
+                  tokenCode,
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      showBabifixToast(
+        context,
+        type: BabifixToastType.error,
+        message: userFriendlyError(e),
+      );
     }
   }
 

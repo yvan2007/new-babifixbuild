@@ -33,6 +33,9 @@ class _PremiumScreenState extends State<PremiumScreen> {
   double _commissionEffective = 18;
   bool _trialAvailable = true;
   bool _isAnnual = false; // toggle Mensuel ↔ Annuel
+  bool _enPeriodeProbatoire = false;
+  int _probationValidees = 0;
+  int _probationRequises = 5;
   double _simCaFcfa = 150000;
   Map<String, dynamic>? _calcData;
 
@@ -53,9 +56,10 @@ class _PremiumScreenState extends State<PremiumScreen> {
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
     try {
-      final [statusResp, tiersResp] = await Future.wait<http.Response>([
+      final [statusResp, tiersResp, meResp] = await Future.wait<http.Response>([
         BabifixUserStore.authGet('/api/prestataire/premium/subscribe/'),
         BabifixUserStore.authGet('/api/prestataire/premium/tiers/'),
+        BabifixUserStore.authGet('/api/prestataire/me'),
       ]);
 
       if (statusResp.statusCode == 200) {
@@ -68,6 +72,16 @@ class _PremiumScreenState extends State<PremiumScreen> {
           _trialAvailable = d['trial_available'] ?? true;
           _isAnnual = d['is_annual'] ?? false;
         });
+      }
+      if (meResp.statusCode == 200) {
+        final me = jsonDecode(meResp.body);
+        if (me is Map<String, dynamic>) {
+          setState(() {
+            _enPeriodeProbatoire = me['en_periode_probatoire'] == true;
+            _probationValidees = (me['probation_missions_validees'] as num?)?.toInt() ?? 0;
+            _probationRequises = (me['probation_requises'] as num?)?.toInt() ?? 5;
+          });
+        }
       }
       if (tiersResp.statusCode == 200) {
         final d = jsonDecode(tiersResp.body);
@@ -419,6 +433,39 @@ class _PremiumScreenState extends State<PremiumScreen> {
                   children: [
                     if (_isPremium) _buildCurrentStatus(),
                     if (!_isPremium) _buildCommissionInfo(),
+                    if (_enPeriodeProbatoire) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F2942),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: BabifixDesign.warning.withValues(alpha: 0.55)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(Icons.verified_user_outlined, color: BabifixDesign.warning, size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Période probatoire ($_probationValidees / $_probationRequises missions)',
+                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Validez $_probationRequises missions parfaites pour débloquer les paliers Silver (13%) et Gold (8%).',
+                              style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12, height: 1.35),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     const Text(
                       'Choisissez votre formule',
@@ -946,31 +993,48 @@ class _PremiumScreenState extends State<PremiumScreen> {
                           ],
                         ),
                       ),
-                      BabifixButton(
-                        label: _isAnnual
-                            ? 'Souscrire ${tier['name']} (Annuel)'
-                            : 'Souscrire ${tier['name']}',
-                        loadingLabel: 'Activation...',
-                        isLoading: _subscribing,
-                        backgroundColor: BabifixDesign.ciOrange,
-                        onPressed: _subscribing
-                            ? null
-                            : () => _subscribe(
-                                  tierId,
-                                  billingPeriod: _isAnnual ? 'annual' : 'monthly',
-                                ),
-                      ),
-                      if (trialAvailable) ...[
-                        const SizedBox(height: 10),
+                      if (_enPeriodeProbatoire)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            'Bloqué pendant la période probatoire ($_probationValidees/$_probationRequises missions).',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFFB45309)),
+                          ),
+                        )
+                      else ...[
                         BabifixButton(
-                          label: 'Essai gratuit 7 jours',
-                          variant: BabifixButtonVariant.outlined,
-                          icon: Icons.bolt_rounded,
-                          height: 44,
+                          label: _isAnnual
+                              ? 'Souscrire ${tier['name']} (Annuel)'
+                              : 'Souscrire ${tier['name']}',
+                          loadingLabel: 'Activation...',
+                          isLoading: _subscribing,
+                          backgroundColor: BabifixDesign.ciOrange,
                           onPressed: _subscribing
                               ? null
-                              : () => _subscribe(tierId, billingPeriod: 'trial'),
+                              : () => _subscribe(
+                                    tierId,
+                                    billingPeriod: _isAnnual ? 'annual' : 'monthly',
+                                  ),
                         ),
+                        if (trialAvailable) ...[
+                          const SizedBox(height: 10),
+                          BabifixButton(
+                            label: 'Essai gratuit 7 jours',
+                            variant: BabifixButtonVariant.outlined,
+                            icon: Icons.bolt_rounded,
+                            height: 44,
+                            onPressed: _subscribing
+                                ? null
+                                : () => _subscribe(tierId, billingPeriod: 'trial'),
+                          ),
+                        ],
                       ],
                     ],
                   ],

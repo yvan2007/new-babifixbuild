@@ -1137,3 +1137,127 @@ def api_public_config(request):
     """
     return JsonResponse(build_public_platform_config())
 
+
+@login_required
+@require_http_methods(["POST"])
+def api_admin_b2b_task_force_toggle(request):
+    """Recrute ou retire en interne un artisan valide dans la Task Force B2B fermee."""
+    if not _is_staff(request.user):
+        return JsonResponse({"error": "admin_required"}, status=403)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    pid = body.get("provider_id")
+    prov = Provider.objects.filter(pk=int(pid), is_deleted=False).first() if str(pid).isdigit() else None
+    if not prov:
+        return JsonResponse({"error": "provider_not_found"}, status=404)
+    enable = bool(body.get("enable", True))
+    if enable and prov.statut != Provider.Status.VALID:
+        return JsonResponse({"error": "provider_not_validated"}, status=400)
+    prov.is_task_force_b2b = enable
+    if enable:
+        prov.task_force_convention_ref = str(body.get("convention_ref") or f"CONV-TF-{prov.pk:04d}").strip()[:80]
+        prov.task_force_convention_signed_at = timezone.now()
+    prov.save(update_fields=[
+        "is_task_force_b2b",
+        "task_force_convention_ref",
+        "task_force_convention_signed_at",
+    ])
+    return JsonResponse({
+        "ok": True,
+        "provider_id": prov.pk,
+        "is_task_force_b2b": prov.is_task_force_b2b,
+        "task_force_convention_ref": prov.task_force_convention_ref,
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def api_admin_b2b_assign(request):
+    """Assigne manuellement une intervention B2B a un artisan Task Force B2B."""
+    from .services.b2b_service import B2BService
+
+    if not _is_staff(request.user):
+        return JsonResponse({"error": "admin_required"}, status=403)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    ref = str(body.get("reference") or "").strip()
+    pid = body.get("provider_id")
+    res = Reservation.objects.filter(reference=ref).first()
+    prov = Provider.objects.filter(pk=int(pid), is_deleted=False).first() if str(pid).isdigit() else None
+    if not res or not prov:
+        return JsonResponse({"error": "not_found"}, status=404)
+    out = B2BService.assign_task_force(res, prov, staff_user=request.user)
+    return JsonResponse(out, status=200 if out.get("ok") else 400)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def api_admin_hardware_partners(request):
+    """Liste ou cree une quincaillerie partenaire conventionnee (Ligne A pieces 0% commission)."""
+    from .models import HardwarePartner
+
+    if not _is_staff(request.user):
+        return JsonResponse({"error": "admin_required"}, status=403)
+    if request.method == "GET":
+        rows = [
+            {
+                "id": p.id,
+                "nom": p.nom,
+                "commune": p.commune,
+                "convention_ref": p.convention_ref,
+                "remise_volume_pct": float(p.remise_volume_pct or 0),
+                "mobile_money_operator": p.mobile_money_operator,
+                "garantie_pieces_origine": bool(p.garantie_pieces_origine),
+                "actif": bool(p.actif),
+            }
+            for p in HardwarePartner.objects.filter(actif=True).order_by("nom")
+        ]
+        return JsonResponse({"ok": True, "partners": rows})
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    nom = str(body.get("nom") or "").strip()
+    if not nom:
+        return JsonResponse({"error": "nom_required"}, status=400)
+    partner = HardwarePartner.objects.create(
+        nom=nom[:180],
+        commune=str(body.get("commune") or "").strip()[:120],
+        adresse=str(body.get("adresse") or "").strip()[:300],
+        telephone=str(body.get("telephone") or "").strip()[:30],
+        convention_ref=str(body.get("convention_ref") or f"CONV-QNC-{int(timezone.now().timestamp())}").strip()[:80],
+        remise_volume_pct=body.get("remise_volume_pct") or 5,
+        mobile_money_phone=str(body.get("mobile_money_phone") or "").strip()[:30],
+        mobile_money_operator=str(body.get("mobile_money_operator") or "wave").strip()[:30],
+        garantie_pieces_origine=bool(body.get("garantie_pieces_origine", True)),
+    )
+    return JsonResponse({"ok": True, "id": partner.id, "convention_ref": partner.convention_ref}, status=201)
+
+
+@login_required
+@require_http_methods(["POST"])
+def api_admin_hardware_disburse(request):
+    """Declenche/valide le paiement direct depuis le sequestre vers la quincaillerie partenaire."""
+    from .models import HardwareDisbursement
+
+    if not _is_staff(request.user):
+        return JsonResponse({"error": "admin_required"}, status=403)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    did = body.get("disbursement_id")
+    disb = HardwareDisbursement.objects.filter(pk=int(did)).first() if str(did).isdigit() else None
+    if not disb:
+        return JsonResponse({"error": "disbursement_not_found"}, status=404)
+    disb.facture_ref = str(body.get("facture_ref") or disb.facture_ref or f"FAC-QNC-{disb.pk}").strip()[:80]
+    disb.facture_url = str(body.get("facture_url") or disb.facture_url or "").strip()[:500]
+    disb.statut = HardwareDisbursement.Statut.PAID
+    disb.paid_at = timezone.now()
+    disb.save(update_fields=["facture_ref", "facture_url", "statut", "paid_at"])
+    return JsonResponse({"ok": True, "disbursement_id": disb.id, "statut": disb.statut, "paid_at": disb.paid_at.isoformat()})
+

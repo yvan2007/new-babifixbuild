@@ -14,7 +14,7 @@
     "pk": 2,
     "fields": {
       "question": "Comment payer mes prestations ?",
-      "answer": "Vous pouvez payer directement en espèces au prestataire après la mission, ou via Mobile Money (MTN, Orange, Wave, Moov) depuis l'application BABIFIX.",
+      "answer": "Vous pouvez régler à 100 % via Mobile Money (Wave, Orange Money, MTN MoMo, Moov) sous séquestre jusqu'à votre validation, ou en mode Espèces encadré (la commission plateforme et les fournitures éventuelles sont sécurisées en ligne avant le démarrage, puis le solde main-d'œuvre exact est doublement confirmé dans l'application).",
       "ordre_affichage": 2,
       "actif": true
     }

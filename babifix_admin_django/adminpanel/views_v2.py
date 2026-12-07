@@ -342,7 +342,6 @@ def _res_receipt_extras(res: Reservation) -> dict:
     if _reste_client < 0:
         _reste_client = _D("0")
 
-    # Taux de commission de devis : RÉEL figé sur le devis (18/13/8 %).
     _comm_rate = None
     if devis is not None:
         try:
@@ -352,12 +351,30 @@ def _res_receipt_extras(res: Reservation) -> dict:
     if not _comm_rate:
         _comm_rate = 18
 
-    # Commission de devis sur le RESTE (le transport n'est pas retaxé). Sans
-    # caution, reste = sous-total → commission sur le total, comme avant.
-    _comm = (_reste_client * _D(_comm_rate) / _D("100")).quantize(_D("1"))
+    from .services.escrow_service import EscrowService
+    _q = None
+    try:
+        _q = EscrowService.quote(res)
+    except Exception:
+        _q = None
 
-    # Net prestataire = transport (caution) + (reste − commission) = sous_total − commission.
-    _net_presta = _sous_total - _comm
+    if _q is not None and devis is not None:
+        _comm = _D(str(_q.commission_montant or 0))
+        _comm_pro = _D(str(_q.commission_pro_montant or 0))
+        _frais_garantie = _D(str(_q.frais_garantie_client_montant or 0))
+        _total_fournitures = _D(str(_q.total_fournitures or 0))
+        _total_main_oeuvre = _D(str(_q.total_main_oeuvre or 0))
+        _net_presta = _D(str(_q.net_prestataire or 0))
+        if res.caution_payee and not res.caution_deduite:
+            _net_presta = _net_presta + _caution
+    else:
+        _comm = (_reste_client * _D(_comm_rate) / _D("100")).quantize(_D("1"))
+        _comm_pro = _comm
+        _frais_garantie = _D("0")
+        _total_fournitures = _D("0")
+        _total_main_oeuvre = _reste_client
+        _net_presta = _sous_total - _comm
+
     if _net_presta < 0:
         _net_presta = _D("0")
 
@@ -399,6 +416,10 @@ def _res_receipt_extras(res: Reservation) -> dict:
         ),
         "commission": str(_comm),
         "commission_rate": _comm_rate,
+        "commission_pro": str(_comm_pro),
+        "frais_garantie_client": str(_frais_garantie),
+        "total_fournitures": str(_total_fournitures),
+        "total_main_oeuvre": str(_total_main_oeuvre),
         # Sous-total (prestation complète) + caution → reçu au calcul exact.
         "sous_total": str(_sous_total),
         "caution_payee": res.caution_payee,
@@ -421,6 +442,17 @@ def _res_receipt_extras(res: Reservation) -> dict:
         "montant_restant": str(res.montant_restant or 0),
         "acompte_valide": res.acompte_valide,
         "solde_valide": res.solde_valide,
+        "arrival_qr_verified": bool(getattr(res, "arrival_qr_verified", False)),
+        "arrival_qr_verified_at": res.arrival_qr_verified_at.isoformat() if getattr(res, "arrival_qr_verified_at", None) else None,
+        "garantie_active": bool(getattr(res, "garantie_active", False)),
+        "garantie_jours": int(getattr(res, "garantie_jours", 0) or 0),
+        "garantie_expire_at": res.garantie_expire_at.isoformat() if getattr(res, "garantie_expire_at", None) else None,
+        "garantie_annulee_motif": getattr(res, "garantie_annulee_motif", "") or "",
+        "preuve_video_cloture_url": getattr(res, "preuve_video_cloture_url", "") or "",
+        "cloture_countdown_end_at": res.cloture_countdown_end_at.isoformat() if getattr(res, "cloture_countdown_end_at", None) else None,
+        "expected_cash_fcfa": int(_q.cash_remainder) if (_q is not None and devis is not None) else int(res.montant_restant or _sous_total),
+        "cash_client_declared_amount": str(res.cash_client_declared_amount) if getattr(res, "cash_client_declared_amount", None) is not None else None,
+        "cash_prestataire_confirmed_amount": str(res.cash_prestataire_confirmed_amount) if getattr(res, "cash_prestataire_confirmed_amount", None) is not None else None,
         "client_data": {
             "nom": client_nom,
             "email": client_email,
@@ -1472,6 +1504,14 @@ def api_payment_quote(request, reference):
         "devis_id": quote.devis_id,
         "devis_reference": quote.devis_reference,
         "total_devis": float(quote.total_devis),
+        "total_fournitures": float(quote.total_fournitures),
+        "total_main_oeuvre": float(quote.total_main_oeuvre),
+        "fournitures_mode": quote.fournitures_mode,
+        "quincaillerie_montant": float(quote.quincaillerie_montant),
+        "commission_pro_montant": float(quote.commission_pro_montant),
+        "commission_part_pro_pct": quote.commission_part_pro_pct,
+        "frais_garantie_client_montant": float(quote.frais_garantie_client_montant),
+        "frais_garantie_client_pct": quote.frais_garantie_client_pct,
         "remise_artisan": float(getattr(_dev_obj, "remise", 0) or 0) if _dev_obj else 0.0,
         "caution_deduite_montant": caution_ded,
         "remise_fidelite": float(getattr(res, "remise_fidelite", 0) or 0),

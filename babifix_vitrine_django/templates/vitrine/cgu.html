@@ -21,40 +21,61 @@
   <h3>3.2 Sécurité du compte</h3>
   <p>Chaque utilisateur est responsable de la confidentialité de ses identifiants d'accès et de l'ensemble des actions effectuées depuis son compte.</p>
 
-  <h2>4. Réservation et Devis Numérique</h2>
+  <h2>4. Réservation et Devis Numérique Scindé</h2>
   <h3>4.1 Demande d'intervention</h3>
-  <p>Le Client décrit son besoin, précise sa commune ou sa localisation GPS et peut joindre des photos. Les Prestataires disponibles à proximité analysent la demande et formulent un devis chiffré en FCFA.</p>
+  <p>Le Client décrit son besoin, précise sa commune ou sa localisation GPS (zone d'intervention B2C strictement bornée à 20 à 25 km) et peut joindre photos, note vocale ou vidéo. Les Prestataires disponibles analysent la demande et formulent un devis chiffré en FCFA.</p>
 
-  <h3>4.2 Validation du devis</h3>
-  <p>La prestation n'est engagée que lorsque le Client accepte explicitement le devis numérique proposé par le Prestataire dans l'application.</p>
+  <h3>4.2 Séparation obligatoire : Pièces détachées (Ligne A) et Main-d'œuvre (Ligne B)</h3>
+  <p>Tout devis émis sur BABIFIX distingue obligatoirement deux lignes :</p>
+  <ul>
+    <li><strong>Ligne A (Pièces détachées &amp; fournitures)</strong> : aucune commission BABIFIX (0 %) n'est prélevée sur le matériel. Les pièces sont réglées à l'avance par le Client en ligne, soit placées sous séquestre, soit versées directement à une quincaillerie partenaire sur facture. L'artisan ne manipule jamais d'espèces pour l'achat des pièces.</li>
+    <li><strong>Ligne B (Main-d'œuvre)</strong> : seule assiette soumise à la commission BABIFIX (Standard {{ platform_cfg.std_rate|default:18 }} %, Pro Silver {{ platform_cfg.silver_rate|default:13 }} %, Pro Gold {{ platform_cfg.gold_rate|default:8 }} %), répartie entre la part prélevée au Prestataire (ex. 12 %) et les Frais de garantie &amp; séquestre facturés au Client (ex. 6 %).</li>
+  </ul>
 
-  <h2>5. Paiements et Bouclier Séquestre Mobile Money</h2>
-  <h3>5.1 Moyens de paiement acceptés</h3>
-  <p>BABIFIX prend en charge Orange Money, MTN MoMo, Wave, Moov Africa ainsi que le règlement encadré selon les options ouvertes sur le devis.</p>
+  <h3>4.3 Validation du devis</h3>
+  <p>La prestation n'est engagée que lorsque le Client accepte explicitement le devis numérique dans l'application.</p>
 
-  <h3>5.2 Cantonnement et libération des fonds</h3>
-  <p>Lorsqu'un acompte ou paiement Mobile Money est réglé à la validation du devis, les fonds sont protégés sous séquestre technique jusqu'à la réalisation et la confirmation de fin de travaux par le Client. Le Prestataire est ensuite crédité sur son portefeuille BABIFIX Wallet (commission dégressive selon le palier Standard {{ platform_cfg.std_rate|default:18 }} %, Pro Silver {{ platform_cfg.silver_rate|default:13 }} % ou Pro Gold {{ platform_cfg.gold_rate|default:8 }} %).</p>
+  <h2>5. Paiements, Séquestre Mobile Money &amp; Espèces Encadrées</h2>
+  <h3>5.1 Paiement 100 % Digital (Wave, Orange Money, MTN MoMo, Moov Africa)</h3>
+  <p>Les fonds réglés par Mobile Money sont cantonnés sous séquestre technique jusqu'à réalisation et validation des travaux. À la clôture, le net main-d'œuvre est versé sur le BABIFIX Wallet du Prestataire.</p>
+
+  <h3>5.2 Paiement en Espèces encadré (Commission sous séquestre &amp; Double confirmation)</h3>
+  <p>En mode Espèces, le Client règle obligatoirement la commission BABIFIX (et les éventuelles fournitures Ligne A) en ligne sous séquestre avant le démarrage de la mission. À la fin des travaux, le solde main-d'œuvre exact est remis au Prestataire et fait l'objet d'une double confirmation chiffrée dans l'application (saisie du montant exact par le Client et le Prestataire).</p>
+
+  <h3>5.3 Interdiction absolue du contournement hors plateforme</h3>
+  <p>Toute transaction en espèces hors plateforme ou négociation directe destinée à contourner le séquestre et la traçabilité applicative entraîne la suspension définitive du compte ainsi que l'annulation immédiate de toutes les garanties BABIFIX.</p>
 
   <h2>6. Engagements des Prestataires</h2>
   <ul>
     <li>Exécuter la prestation conformément au devis accepté et aux règles de l'art.</li>
-    <li>Respecter la ponctualité annoncée et le périmètre technique convenu.</li>
-    <li>Détenir les habilitations professionnelles requises pour son corps de métier.</li>
-    <li>Respecter la confidentialité de l'adresse et des données du Client.</li>
+    <li>Confirmer sa mise en route dès l'alerte H-45 min avant l'heure prévue (à défaut, réassignation automatique à H-30 min et pénalité de fiabilité).</li>
+    <li>Présenter son QR Code dynamique à l'arrivée chez le Client pour authentification physique (protocole anti-apprenti).</li>
+    <li>Respecter le régime KYC applicable (CNI + selfie ONECI/MRZ en standard ; casier judiciaire de moins de 3 mois, références et entretien pour les métiers sensibles).</li>
   </ul>
 
   <h2>7. Engagements des Clients</h2>
   <ul>
-    <li>Décrire avec précision le besoin réel et signaler toute contrainte d'accès.</li>
-    <li>Assurer l'accès sécurisé au lieu d'intervention au créneau convenu.</li>
-    <li>Confirmer l'achèvement de la prestation dans un délai raisonnable (48 heures maximum) ou signaler immédiatement toute réserve via l'application.</li>
+    <li>Décrire avec précision le besoin réel et assurer l'accès au lieu d'intervention au créneau convenu.</li>
+    <li>Scanner obligatoirement le QR Code d'arrivée présenté par l'artisan avant le début des travaux.</li>
+    <li>Confirmer l'achèvement de la prestation après réception de la preuve vidéo/photo (10 secondes) ou signaler tout litige dans le délai maximal de 48 heures avant libération automatique du séquestre.</li>
   </ul>
 
   <h2>8. Litiges et Médiation</h2>
-  <p>En cas de désaccord sur la qualité ou la conformité d'une prestation, chaque partie peut ouvrir un ticket de médiation directement depuis sa réservation avant déblocage du solde. À défaut d'accord amiable accompagné par l'équipe BABIFIX, les juridictions compétentes d'Abidjan sont saisies.</p>
+  <p>En cas de désaccord sur la qualité ou la conformité d'une prestation dans le délai de 48 heures suivant la clôture, le Client ouvre un litige depuis sa réservation : les fonds sous séquestre restent gelés jusqu'à décision de médiation par l'équipe BABIFIX (sous juridiction compétente d'Abidjan).</p>
 
-  <h2>9. Responsabilité et Propriété Intellectuelle</h2>
-  <p>BABIFIX agit comme tiers technique de mise en relation et de sécurisation du parcours. Tous les éléments visuels, logiciels, marques et interfaces de BABIFIX sont protégés et toute reproduction non autorisée est interdite.</p>
+  <h2>9. Responsabilité, Confidentialité &amp; Propriété Intellectuelle</h2>
+  <p>BABIFIX agit comme tiers technique de mise en relation et de sécurisation conforme à la Loi ivoirienne n° 2013-450 (ARTCI). Tous les éléments logiciels, visuels et marques de BABIFIX sont protégés.</p>
+
+  <h2>10. Mandat Fiscal de Facturation Transparente &amp; TVA</h2>
+  <p>Conformément au mandat fiscal de facturation transparente accepté par les parties, les sommes perçues au titre des pièces détachées (Ligne A) et de la main-d'œuvre nette des artisans transitent sur compte tiers dédié et ne constituent pas du chiffre d'affaires propre de BABIFIX. La Taxe sur la Valeur Ajoutée (TVA au taux légal de 18 % en Côte d'Ivoire) est calculée et collectée exclusivement sur la commission d'intermédiation de BABIFIX.</p>
+
+  <h2>11. Garantie de Reprise Gratuite (7 à 14 jours) &amp; Exclusions</h2>
+  <p>Toute intervention B2C intégralement réalisée et réglée via l'application bénéficie d'une garantie de reprise gratuite de 7 à 14 jours selon le corps de métier (couvrant la ré-intervention sur panne récurrente imputable aux travaux facturés). Cette garantie est strictement subordonnée au respect cumulatif des conditions suivantes :</p>
+  <ul>
+    <li>Validation du scan QR Code d'arrivée du Prestataire par le Client sur place (sans scan validé, la présence d'un tiers ou apprenti annule automatiquement la garantie et l'assurance intervention).</li>
+    <li>Existence d'un devis accepté et d'un règlement tracé sous séquestre (aucune prise en charge pour tout accord cash conclu hors plateforme).</li>
+    <li>Transmission de la preuve vidéo/photo (10 secondes) de clôture et absence de manipulation ultérieure par un tiers non mandaté par BABIFIX.</li>
+  </ul>
 
   <div class="bx-legal-notice">
     <p>Contact support juridique et CGU : <a href="mailto:contact@babifix.ci">contact@babifix.ci</a></p>

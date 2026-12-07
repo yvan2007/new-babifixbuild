@@ -158,6 +158,12 @@ def build_public_platform_config() -> dict[str, Any]:
     payload = {
         "commission_base_pct": base_pct,
         "commission_floor_pct": int(cfg.commission_floor_pct or 5),
+        "frais_garantie_client_pct": int(getattr(cfg, "frais_garantie_client_pct", 6) or 6),
+        "tva_commission_pct": float(getattr(cfg, "tva_commission_pct", 18) or 18),
+        "guarantee_reserve_pct": float(getattr(cfg, "guarantee_reserve_pct", 2) or 2),
+        "probation_missions_requises": int(getattr(cfg, "probation_missions_requises", 5) or 5),
+        "gps_blur_min_m": int(getattr(cfg, "gps_blur_min_m", 300) or 300),
+        "gps_blur_max_m": int(getattr(cfg, "gps_blur_max_m", 500) or 500),
         "tiers": {
             "standard": {
                 "name": standard["name"],

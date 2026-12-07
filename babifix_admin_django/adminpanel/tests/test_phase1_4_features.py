@@ -166,7 +166,8 @@ class Phase14FeaturesTest(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         res.refresh_from_db()
         self.assertTrue(res.caution_deduite)
-        self.assertEqual(res.montant, Decimal("45000"))  # 50000 - 5000
+        # 50 000 - 5 000 caution = 45 000 MO + 6% frais garantie client (2 700) = 47 700
+        self.assertEqual(res.montant, Decimal("47700"))
 
     def test_estimation_not_payable(self):
         res = self._make_reservation(ref="RES-EST")
@@ -317,10 +318,10 @@ class Phase14FeaturesTest(TestCase):
         prof.refresh_from_db()
         self.assertEqual(prof.fidelite_credit_fcfa, Decimal("0"))
 
-        # Le client paie total − remise ; le net presta reste sur le devis complet.
+        # Le client paie 50 000 + 6% garantie (3 000) - remise 2 000 = 51 000 -> acompte 30% = 15 300
         q = EscrowService.quote(res)
-        self.assertEqual(q.amount_due, Decimal("14400"))  # 30 % de (50000 − 2000)
-        self.assertEqual(q.net_prestataire, Decimal("41000"))  # inchangé (50000 − 9000)
+        self.assertEqual(q.amount_due, Decimal("15300"))
+        self.assertEqual(q.net_prestataire, Decimal("44000"))  # 50 000 - 12% pro (6 000)
 
     def test_escrow_quote_reconcilie_avec_caution_deja_payee(self):
         """Non-régression EXACTE du bug signalé : devis 5000, caution/transport
@@ -353,25 +354,16 @@ class Phase14FeaturesTest(TestCase):
 
         res.refresh_from_db()
         self.assertTrue(res.caution_deduite)
-        self.assertEqual(res.montant, Decimal("2000"))  # 5000 - 3000, déjà correct
+        # Reste MO = 2 000 + 6% frais garantie client (120) = 2 120
+        self.assertEqual(res.montant, Decimal("2120"))
 
-        # AVANT LE CORRECTIF : le quote lisait devis.commission_montant (900,
-        # 18% de 5000 COMPLETS) et redemandait 4100 en cash, ignorant la
-        # caution déjà versée. Attendu maintenant : commission sur le RESTE
-        # (2000), donc 360 — porté à 500 par le garde-fou minimum GeniusPay
-        # (préexistant, sans rapport avec ce correctif), d'où un surplus de
-        # 140 F reversé au presta à la confirmation.
         q = EscrowService.quote(res)
         self.assertEqual(q.commission_montant, Decimal("360"))
-        self.assertEqual(q.net_prestataire, Decimal("1640"))  # 2000 - 360
+        self.assertEqual(q.net_prestataire, Decimal("1760"))  # 2000 - 12% pro (240)
         self.assertEqual(q.amount_due, Decimal("500"))  # 360 -> mini 500 F
-        # commission_rate doit rester le TAUX REEL (18), pas etre reconstitue
-        # par le client en divisant commission_montant (360, calculee sur le
-        # RESTE 2000) par total_devis (5000 COMPLETS) -- 360/5000 = 7 %, un
-        # faux taux. Voir EscrowQuote.commission_rate.
         self.assertEqual(q.commission_rate, 18)
         self.assertEqual(q.cash_minimum_surplus, Decimal("140"))  # 500 - 360
-        self.assertEqual(q.cash_remainder, Decimal("1500"))  # 1640 - 140
+        self.assertEqual(q.cash_remainder, Decimal("1620"))  # 1760 - 140
 
     def test_escrow_quote_reconcilie_avec_caution_deja_payee_mobile_money(self):
         """Même bug, même scénario (devis 5000, caution 3000 déjà payée), mais en
@@ -400,15 +392,14 @@ class Phase14FeaturesTest(TestCase):
 
         res.refresh_from_db()
         self.assertTrue(res.caution_deduite)
-        self.assertEqual(res.montant, Decimal("2000"))  # 5000 - 3000
+        self.assertEqual(res.montant, Decimal("2120"))  # (5000 - 3000) + 6% frais garantie (120)
 
-        # Acompte 30 % du RESTE réellement dû (2000), pas des 5000 F complets :
-        # 30 % de 2000 = 600 (au-dessus du minimum GeniusPay, pas de garde-fou).
+        # Acompte 30 % de 2 120 = 636
         q = EscrowService.quote(res)
         self.assertEqual(q.strategy, "MOBILE_DEPOSIT")
         self.assertEqual(q.commission_montant, Decimal("360"))  # 18 % de 2000
-        self.assertEqual(q.net_prestataire, Decimal("1640"))  # 2000 - 360
-        self.assertEqual(q.amount_due, Decimal("600"))  # 30 % de 2000
+        self.assertEqual(q.net_prestataire, Decimal("1760"))  # 2000 - 12% pro (240)
+        self.assertEqual(q.amount_due, Decimal("636"))  # 30 % de 2120
 
     def test_reliability_suspicious_cancellation(self):
         # Cancellation via l'endpoint LIVE (api_client_cancel_reservation).
