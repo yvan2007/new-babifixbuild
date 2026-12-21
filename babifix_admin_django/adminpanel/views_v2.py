@@ -1086,12 +1086,19 @@ def api_prestataire_profile_update(request):
     except Provider.DoesNotExist:
         return JsonResponse({"error": "provider_not_found"}, status=404)
     if request.method == "GET":
+        regime_kyc = (
+            getattr(provider.category, "regime_kyc", "STANDARD_TERRAIN")
+            if provider.category_id
+            else "STANDARD_TERRAIN"
+        ) or "STANDARD_TERRAIN"
         return JsonResponse(
             {
                 "id": provider.pk,
                 "nom": provider.nom,
                 "specialite": provider.specialite,
+                "category_id": provider.category_id,
                 "ville": provider.ville,
+                "commune_rattachement": provider.commune_rattachement or "",
                 "bio": provider.bio,
                 "tarif_horaire": float(provider.tarif_horaire)
                 if provider.tarif_horaire
@@ -1099,6 +1106,10 @@ def api_prestataire_profile_update(request):
                 "years_experience": provider.years_experience,
                 "disponible": provider.disponible,
                 "statut": provider.statut,
+                "kyc_status": provider.kyc_status or "not_submitted",
+                "regime_kyc": regime_kyc,
+                "artisan_tier": provider.artisan_tier or "palier_1_proximite",
+                "is_task_force_b2b": bool(getattr(provider, "is_task_force_b2b", False)),
                 "average_rating": provider.average_rating,
                 "rating_count": provider.rating_count,
                 "photo_portrait_url": provider.photo_portrait_url,
@@ -1118,7 +1129,7 @@ def api_prestataire_profile_update(request):
     except json.JSONDecodeError:
         return JsonResponse({"error": "invalid_json"}, status=400)
     update_fields = []
-    allowed = {"nom", "specialite", "ville", "bio", "tarif_horaire", "years_experience", "latitude", "longitude"}
+    allowed = {"nom", "specialite", "ville", "commune_rattachement", "bio", "tarif_horaire", "years_experience", "latitude", "longitude"}
     for field in allowed:
         if field in payload and payload[field] is not None:
             val = payload[field]
@@ -1145,11 +1156,23 @@ def api_prestataire_profile_update(request):
             cid = int(payload["category_id"])
             cat = Category.objects.filter(pk=cid, is_deleted=False).first()
             if cat:
+                new_regime = getattr(cat, "regime_kyc", "STANDARD_TERRAIN") or "STANDARD_TERRAIN"
+                old_regime = (
+                    getattr(provider.category, "regime_kyc", "STANDARD_TERRAIN")
+                    if provider.category_id
+                    else "STANDARD_TERRAIN"
+                ) or "STANDARD_TERRAIN"
                 provider.category = cat
                 if not payload.get("specialite"):
                     provider.specialite = cat.nom
                     update_fields.append("specialite")
                 update_fields.append("category")
+                if new_regime == "SENSIBLE_CASIER" and old_regime != "SENSIBLE_CASIER" and not provider.casier_judiciaire_url:
+                    # Passage vers un metier sensible sans casier : re-verification KYC obligatoire
+                    provider.kyc_status = "pending"
+                    provider.statut = Provider.Status.PENDING
+                    provider.is_approved = False
+                    update_fields.extend(["kyc_status", "statut", "is_approved"])
         except (TypeError, ValueError):
             pass
     # Photo portrait  :  base64 → fichier sur disque
@@ -1501,7 +1524,12 @@ def api_admin_push_broadcast(request):
 @require_GET
 def api_provider_portfolio_public(request, provider_id):
     try:
-        provider = Provider.objects.get(pk=provider_id, statut=Provider.Status.VALID)
+        provider = Provider.objects.get(
+            pk=provider_id,
+            statut=Provider.Status.VALID,
+            is_deleted=False,
+            is_task_force_b2b=False,
+        )
     except Provider.DoesNotExist:
         return JsonResponse({"error": "not_found"}, status=404)
     photos = [
@@ -1927,7 +1955,7 @@ def api_auth_verify_phone_otp(request):
     app_role = str(body.get("app_role") or body.get("role") or "").strip().lower()
     mode = str(body.get("mode") or "auto").strip().lower()
 
-    res = verify_phone_otp(raw_phone, otp, expected_role=None)
+    res = verify_phone_otp(raw_phone, otp, expected_role=app_role or None)
     if not res.get("ok"):
         return JsonResponse(res, status=400)
 

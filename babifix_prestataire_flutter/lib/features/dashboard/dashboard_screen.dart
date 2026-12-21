@@ -458,7 +458,7 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
       (done: _photoUrl != null, label: 'Ajouter une photo de profil', target: 'profile', icon: Icons.photo_camera_rounded),
       (done: _bioOk, label: 'Compléter votre description', target: 'profile', icon: Icons.edit_note_rounded),
       (done: _kycStatus != 'not_submitted' && _kycStatus.isNotEmpty, label: 'Envoyer vos pieces d\'identite KYC', target: 'kyc', icon: Icons.verified_user_rounded),
-      (done: _contratSigne, label: 'Signer le contrat prestataire', target: 'contrat_mandatory', icon: Icons.assignment_turned_in_rounded),
+      (done: _contratSigne, label: 'Signer le contrat prestataire', target: 'contrat', icon: Icons.assignment_turned_in_rounded),
       (done: _aNumeroRetrait, label: 'Ajouter un numéro de retrait', target: 'wallet', icon: Icons.account_balance_wallet_rounded),
     ];
     final doneCount = steps.where((s) => s.done).length;

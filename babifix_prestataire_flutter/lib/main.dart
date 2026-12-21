@@ -1624,7 +1624,11 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
     } else if (current == 'kyc') {
       child = KYCScreen(
         onBack: () {
-          _bootstrapSession();
+          if (_navHistory.isNotEmpty) {
+            _goBack();
+          } else {
+            _bootstrapSession();
+          }
         },
         paletteMode: widget.paletteMode,
       );

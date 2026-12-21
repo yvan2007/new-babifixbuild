@@ -13,7 +13,9 @@ import '../../shared/widgets/phone_otp_screen.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
+import '../../shared/data/civ_locations.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import '../../shared/widgets/civ_commune_quartier_picker.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key, required this.onAuthSuccess});
@@ -666,17 +668,26 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
                 contentPadding: const EdgeInsets.symmetric(vertical: 14),
               ),
               onChanged: (phone) {
-                _regPhoneE164 = phone.completeNumber;
+                final next = phone.completeNumber;
+                if (next != _preVerifiedPhone) {
+                  _preVerifiedPhone = '';
+                  _preVerifiedProof = '';
+                }
+                _regPhoneE164 = next;
                 _regCountry = phone.countryISOCode;
               },
             ),
           ),
           const SizedBox(height: 14),
-          _PremiumField(
-            controller: communeCtrl,
-            label: 'Commune ou quartier (ex : Cocody, Marcory)',
-            icon: Icons.location_city_rounded,
-            capWords: true,
+          CivCommuneQuartierField(
+            commune: parseCivLocation(communeCtrl.text).commune,
+            quartier: parseCivLocation(communeCtrl.text).quartier,
+            label: 'Commune et quartier',
+            hint: 'Choisir votre commune et quartier',
+            darkSurface: true,
+            onSelected: (sel) => setState(() {
+              communeCtrl.text = sel.formatted;
+            }),
           ),
           const SizedBox(height: 14),
           _PremiumField(

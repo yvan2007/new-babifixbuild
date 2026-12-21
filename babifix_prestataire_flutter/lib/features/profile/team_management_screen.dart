@@ -218,6 +218,10 @@ class _TeamManagementScreenState extends State<TeamManagementScreen> {
         ),
       ),
     );
+    nameCtl.dispose();
+    cniCtl.dispose();
+    photoCtl.dispose();
+    phoneCtl.dispose();
   }
 
   Future<void> _deactivate(int id) async {

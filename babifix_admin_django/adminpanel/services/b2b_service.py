@@ -410,6 +410,11 @@ class B2BService:
                 "error": "task_force_required",
                 "detail": "Seuls les artisans recrutes en interne dans la Task Force B2B peuvent intervenir.",
             }
+        if not getattr(provider, "task_force_convention_signed_at", None):
+            return {
+                "error": "task_force_avenant_unsigned",
+                "detail": "Cet artisan doit d'abord signer l'avenant numerique Task Force B2B.",
+            }
         reservation.assigned_provider = provider
         reservation.prestataire = provider.nom
         reservation.prestataire_user_id = provider.user_id

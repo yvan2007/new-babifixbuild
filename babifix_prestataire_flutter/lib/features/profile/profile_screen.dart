@@ -63,6 +63,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Map<String, dynamic> _stats = {};
   List<Map<String, dynamic>> _avis = [];
   String _contactAdminEmail = '';
+  bool get _isTaskForceB2b => _prov['is_task_force_b2b'] == true;
 
   @override
   void initState() {
@@ -1209,13 +1210,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           _PrestProfileActionTile(
                             icon: Icons.groups_rounded,
                             title: 'Mon Equipe & Apprentis',
-                            subtitle: 'Apprentis par palier, QR groupe & virement vendredi B2B',
+                            subtitle: _isTaskForceB2b
+                                ? 'Apprentis, QR groupe & virement vendredi B2B'
+                                : 'Declarez vos apprentis verifies et gerez le QR groupe',
                             isLight: isLight,
                             onTap: () => Navigator.push(
                               context,
                               babifixRoute(
                                 (_) => TeamManagementScreen(
                                   paletteMode: widget.paletteMode,
+                                  isTaskForceB2b: _isTaskForceB2b,
                                 ),
                               ),
                             ),

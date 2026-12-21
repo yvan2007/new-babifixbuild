@@ -107,11 +107,14 @@ def api_prestataire_kanban_config(request):
     if not provider:
         return JsonResponse({"error": "provider_not_found"}, status=404)
 
-    force_b2b = request.GET.get("b2b") in ("1", "true", "True")
-    spec = get_workflow_template_spec(provider.category, is_b2b=force_b2b or provider.is_task_force_b2b)
-    if not force_b2b and provider.category:
-        # En contexte normal marketplace, suivre le template de la categorie metier
-        spec = get_workflow_template_spec(provider.category, is_b2b=False)
+    force_b2b = (
+        request.GET.get("b2b") in ("1", "true", "True")
+        and bool(getattr(provider, "is_task_force_b2b", False))
+    )
+    is_b2b_ctx = force_b2b or (
+        bool(getattr(provider, "is_task_force_b2b", False)) and request.GET.get("b2b") not in ("0", "false", "False") and not provider.category
+    )
+    spec = get_workflow_template_spec(provider.category, is_b2b=is_b2b_ctx)
 
     missions = (
         Reservation.objects.select_related("pro_site", "assigned_provider__category")
@@ -510,7 +513,15 @@ def api_client_checkout_qr(request, reference: str):
     if err:
         return err
 
-    expected_hours = float(payload.get("expected_hours", 8) or 8)
+    qr_code = str(payload.get("arrival_qr_code") or payload.get("qr_code") or "").strip()
+    if qr_code and res.arrival_qr_code and qr_code != res.arrival_qr_code:
+        return JsonResponse({"error": "invalid_qr_code", "detail": "QR Code de depart non reconnu pour cette mission."}, status=400)
+    try:
+        expected_hours = float(payload.get("expected_hours", 8) or 8)
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "invalid_expected_hours"}, status=400)
+    if expected_hours <= 0 or expected_hours > 240:
+        expected_hours = 8.0
     now = timezone.now()
     overtime_min = 0
     if res.intervention_started_at:

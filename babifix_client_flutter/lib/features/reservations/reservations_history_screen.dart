@@ -1,7 +1,10 @@
 ﻿import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../babifix_api_config.dart';
 import '../../user_store.dart';
@@ -576,17 +579,31 @@ class _ReservationsHistoryScreenState extends State<ReservationsHistoryScreen>
 
   Future<void> _downloadInvoice(_Reservation r) async {
     final token = await _token();
-    final uri = Uri.parse(
-      '$_base/api/client/invoices/${r.reference}/pdf/',
-    ).replace(queryParameters: token != null ? {'token': token} : null);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else if (mounted) {
-      _showToast(
-        'Impossible d\'ouvrir la facture.',
-        icon: Icons.error_rounded,
-        color: _kRed,
-      );
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        _showToast('Session expiree. Reconnectez-vous.', icon: Icons.lock_outline_rounded, color: _kRed);
+      }
+      return;
+    }
+    try {
+      final uri = Uri.parse('$_base/api/client/invoices/${Uri.encodeComponent(r.reference)}/pdf/');
+      final resp = await http
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+        if (mounted) {
+          _showToast('Facture indisponible (${resp.statusCode}).', icon: Icons.error_rounded, color: _kRed);
+        }
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/facture_${r.reference}.pdf');
+      await file.writeAsBytes(resp.bodyBytes, flush: true);
+      await Share.shareXFiles([XFile(file.path)], text: 'Facture BABIFIX ${r.reference}');
+    } catch (_) {
+      if (mounted) {
+        _showToast('Impossible de telecharger la facture.', icon: Icons.error_rounded, color: _kRed);
+      }
     }
   }
 

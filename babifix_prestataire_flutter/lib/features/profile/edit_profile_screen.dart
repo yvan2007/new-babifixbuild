@@ -16,6 +16,8 @@ import '../../shared/widgets/babifix_mini_map.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import '../../shared/data/civ_locations.dart';
+import '../../shared/widgets/civ_commune_quartier_picker.dart';
 import '../../shared/widgets/smart_address_picker.dart';
 
 class EditProfilePrestataireScreen extends StatefulWidget {
@@ -610,7 +612,19 @@ class _EditProfilePrestataireScreenState
                       : "Ex: Recherche de fuite, installation...",
                 ),
                 const SizedBox(height: 12),
-                _PremiumField(controller: _villeCtrl, label: "Zone & commune d'intervention", icon: Icons.location_on_rounded, hint: "Ex: Cocody, Abidjan"),
+                CivCommuneQuartierField(
+                  commune: parseCivLocation(_villeCtrl.text).commune,
+                  quartier: parseCivLocation(_villeCtrl.text).quartier,
+                  label: "Zone, commune et quartier d'intervention",
+                  hint: "Choisir votre commune et quartier",
+                  onSelected: (sel) => setState(() {
+                    _villeCtrl.text = sel.formatted;
+                    if (sel.lat != null && sel.lon != null) {
+                      _lat = sel.lat;
+                      _lon = sel.lon;
+                    }
+                  }),
+                ),
               ],
             ),
           ),

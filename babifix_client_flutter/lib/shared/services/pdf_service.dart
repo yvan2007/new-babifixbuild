@@ -228,7 +228,7 @@ class PdfService {
           children: [
             _totalRow('Sous-total', sousTotal),
             pw.Divider(),
-            _totalRow('Commission (18%)', commission),
+            _totalRow('Protection & Garantie', commission),
             pw.Divider(),
             _totalRow('Total TTC', total, isBold: true),
           ],
@@ -275,8 +275,8 @@ class PdfService {
           ),
           pw.SizedBox(height: 5),
           pw.Text('• Devis valable 7 jours'),
-          pw.Text('• Prix TTC, commission incluse'),
-          pw.Text('• Paiement après intervention'),
+          pw.Text('• Prix TTC, frais de protection et garantie inclus'),
+          pw.Text('• Paiement securise sous sequestre'),
           pw.SizedBox(height: 10),
           pw.Text(
             'Statut: ${_getStatutLabel(statut)}',

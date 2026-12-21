@@ -18,6 +18,19 @@ String userFriendlyError(dynamic error, [int? statusCode]) {
 
   if (error == null) return 'Une erreur est survenue. Réessayez.';
 
+  // Recuperer le message serveur structure (BabifixApiException) avant le fallback generique
+  try {
+    final dyn = error as dynamic;
+    final status = dyn.statusCode;
+    final msgServer = dyn.message;
+    if (msgServer is String && msgServer.trim().isNotEmpty) {
+      return translateErrorCode(msgServer.trim());
+    }
+    if (status is int) {
+      return userFriendlyError(null, status);
+    }
+  } catch (_) {}
+
   final msg = error.toString().toLowerCase();
 
   if (msg.contains('connection timed out')) {
@@ -63,6 +76,20 @@ String translateErrorCode(String code) {
       return 'Solde Wallet insuffisant pour cette operation.';
     case 'account_disabled':
       return 'Compte suspendu ou desactive. Contactez le support BABIFIX.';
+    case 'invalid_otp':
+      return 'Code OTP SMS incorrect. Verifiez les 6 chiffres recus.';
+    case 'otp_expired':
+      return 'Code OTP expire. Demandez un nouveau code SMS.';
+    case 'otp_not_requested':
+      return 'Demandez d\'abord un code OTP par SMS.';
+    case 'otp_max_attempts':
+      return 'Trop de tentatives. Demandez un nouveau code OTP SMS.';
+    case 'tactile_signature_required':
+      return 'Tracez votre signature manuscrite dans le cadre prevu.';
+    case 'task_force_required':
+      return 'Acces reserve aux artisans selectionnes dans la Task Force B2B.';
+    case 'already_validated':
+      return 'Ce compte prestataire est deja valide. Modifiez vos informations depuis Mon profil.';
     default:
       return code;
   }

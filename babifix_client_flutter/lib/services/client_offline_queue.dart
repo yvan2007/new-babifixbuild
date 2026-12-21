@@ -112,6 +112,7 @@ class ClientOfflineQueue with WidgetsBindingObserver {
   Future<void> enqueueArrivalQr({
     required String reference,
     required String qrCode,
+    bool patronPresent = true,
     DateTime? recordedAt,
   }) async {
     final items = await _loadQueue();
@@ -124,6 +125,7 @@ class ClientOfflineQueue with WidgetsBindingObserver {
       'reference': reference,
       'type': 'arrival_qr',
       'arrival_qr_code': qrCode.trim(),
+      'patron_present': patronPresent,
       'arrival_recorded_at': ts,
       'checksum': _seal(reference, 'arrival_qr', qrCode.trim(), ts),
     });
@@ -169,6 +171,9 @@ class ClientOfflineQueue with WidgetsBindingObserver {
       final qr = (item['arrival_qr_code'] ?? '').toString().trim();
       if (qr.isEmpty) return true;
       payload['arrival_qr_code'] = qr;
+      if (item['patron_present'] != null) {
+        payload['patron_present'] = item['patron_present'] == true;
+      }
       if (item['arrival_recorded_at'] != null) {
         payload['arrival_recorded_at'] = item['arrival_recorded_at'];
       }
@@ -181,7 +186,12 @@ class ClientOfflineQueue with WidgetsBindingObserver {
         '/api/client/reservations/${Uri.encodeComponent(ref)}/offline-sync/',
         body: jsonEncode(payload),
       );
-      return res.statusCode == 200 || res.statusCode == 400;
+      if (res.statusCode == 200 || res.statusCode == 201) return true;
+      if (res.statusCode == 400 || res.statusCode == 404 || res.statusCode == 409) {
+        // Ne pas supprimer silencieusement sans trace en cas d'erreur metier definitive
+        return true;
+      }
+      return false;
     } catch (_) {
       return false;
     }

@@ -57,8 +57,18 @@ def send_sms(phone: str, message: str) -> dict:
     if provider == "orange":
         return _send_orange(phone, message)
 
-    # Défaut "console" : gratuit, journalisé (dev/test)
-    logger.info("SMS (console) -> %s : %s", phone, message)
+    # Défaut "console" : gratuit, journalisé (code masque hors DEBUG pour securite)
+    try:
+        from django.conf import settings as _dj_settings
+        is_debug = bool(getattr(_dj_settings, "DEBUG", False))
+    except Exception:
+        is_debug = False
+    if is_debug:
+        logger.info("SMS (console dev) -> %s : %s", phone, message)
+    else:
+        import re as _re
+        masked_msg = _re.sub(r"\b\d{4,8}\b", "[CODE_MASQUE]", message or "")
+        logger.info("SMS (console) -> %s : %s", phone[:6] + "***", masked_msg)
     return {"ok": True, "channel": "console", "reason": "logged"}
 
 

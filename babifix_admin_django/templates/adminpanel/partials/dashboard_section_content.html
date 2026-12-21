@@ -779,16 +779,28 @@
                       </a>
                       {% endif %}
                       {% if p.casier_judiciaire_url %}
+                      {% if '.pdf' in p.casier_judiciaire_url|lower %}
+                      <a href="{{ p.casier_judiciaire_url }}" target="_blank" rel="noopener" class="dossier-doc-card" style="text-align:left;text-decoration:none;border:1.5px solid #0284c7;background:var(--bx-surface);display:flex;align-items:center;justify-content:center;min-height:92px;">
+                        <div class="dossier-doc-label bx-tone-info" style="background:rgba(2,132,199,0.12);padding:10px 12px;border-radius:8px;">Casier Judiciaire (PDF)</div>
+                      </a>
+                      {% else %}
                       <button type="button" onclick="showPhotoModal('{{ p.casier_judiciaire_url|escapejs }}')" class="dossier-doc-card" style="text-align:left;cursor:zoom-in;border:1.5px solid #0284c7;background:var(--bx-surface);padding:0;">
                         <img src="{{ p.casier_judiciaire_url }}" alt="Casier judiciaire" class="dossier-doc-img">
                         <div class="dossier-doc-label bx-tone-info" style="background:rgba(2,132,199,0.12);">Casier Judiciaire (Zoom)</div>
                       </button>
                       {% endif %}
+                      {% endif %}
                       {% if p.certificat_medical_url %}
+                      {% if '.pdf' in p.certificat_medical_url|lower %}
+                      <a href="{{ p.certificat_medical_url }}" target="_blank" rel="noopener" class="dossier-doc-card" style="text-align:left;text-decoration:none;border:1px solid var(--bx-border);background:var(--bx-surface);display:flex;align-items:center;justify-content:center;min-height:92px;">
+                        <div class="dossier-doc-label" style="padding:10px 12px;">Certificat medical (PDF)</div>
+                      </a>
+                      {% else %}
                       <button type="button" onclick="showPhotoModal('{{ p.certificat_medical_url|escapejs }}')" class="dossier-doc-card" style="text-align:left;cursor:zoom-in;border:1px solid var(--bx-border);background:var(--bx-surface);padding:0;">
                         <img src="{{ p.certificat_medical_url }}" alt="Certificat medical" class="dossier-doc-img">
                         <div class="dossier-doc-label">Certificat medical (Zoom)</div>
                       </button>
+                      {% endif %}
                       {% endif %}
                       {% if not p.photo_portrait_url and not p.cni_url and not recto and not verso and not selfie and not p.casier_judiciaire_url %}
                       <div class="dossier-no-docs">
@@ -811,14 +823,14 @@
                     <div class="kyc-score-block">
                       <div class="kyc-score-header">
                         <span class="kyc-score-label">Score global</span>
-                        <span class="kyc-score-badge {% if p.auto_check_score >= 80 %}kyc-score-high{% elif p.auto_check_score >= 60 %}kyc-score-med{% elif p.auto_check_score >= 40 %}kyc-score-low{% else %}kyc-score-fail{% endif %}">
+                        <span class="kyc-score-badge {% if p.auto_check_result.auto_decision == 'rejected' or p.kyc_status == 'rejected' %}kyc-score-fail{% elif p.auto_check_score >= 78 %}kyc-score-high{% elif p.auto_check_score >= 55 %}kyc-score-med{% else %}kyc-score-low{% endif %}">
                           {{ p.auto_check_score }}/100
                         </span>
                         <span class="kyc-score-conf">
-                          {% if p.auto_check_score >= 80 %}Haute confiance
-                          {% elif p.auto_check_score >= 60 %}Confiance moyenne
-                          {% elif p.auto_check_score >= 40 %}Faible confiance
-                          {% else %}Rejet automatique
+                          {% if p.auto_check_result.auto_decision == 'rejected' or p.kyc_status == 'rejected' %}Bloque (verification echouee)
+                          {% elif p.auto_check_score >= 78 %}Haute confiance (revue humaine)
+                          {% elif p.auto_check_score >= 55 %}Confiance moyenne (revue humaine)
+                          {% else %}Verification approfondie requise
                           {% endif %}
                         </span>
                         <span class="kyc-score-date">Analysé le {{ p.auto_check_at|date:"d/m/Y à H:i" }}</span>
@@ -936,16 +948,22 @@
                         </span>
                       </div>
                       <div class="dossier-info-item">
-                        <span class="dossier-info-label">KYC complet</span>
+                        <span class="dossier-info-label">Dossier KYC</span>
                         <span class="dossier-info-value">
-                          {% if p.selfie_url and p.video_intro_url %}
-                          <span class="bx-tone-ok" style="font-weight:600;">✓ Selfie + Vidéo</span>
-                          {% elif p.selfie_url %}
-                          <span class="bx-tone-warn" style="font-weight:600;">⚠ Selfie seul (vidéo manquante)</span>
-                          {% elif p.video_intro_url %}
-                          <span class="bx-tone-warn" style="font-weight:600;">⚠ Vidéo seule (selfie manquant)</span>
+                          {% if p.kyc_cni_recto_url or p.cni_recto_url or p.cni_url %}
+                            {% if p.kyc_selfie_url or p.selfie_url %}
+                              {% if p.category.regime_kyc == 'SENSIBLE_CASIER' and not p.casier_judiciaire_url %}
+                              <span class="bx-tone-warn" style="font-weight:600;">CNI + Selfie (casier manquant)</span>
+                              {% else %}
+                              <span class="bx-tone-ok" style="font-weight:600;">CNI + Selfie{% if p.category.regime_kyc == 'SENSIBLE_CASIER' %} + Casier{% endif %}</span>
+                              {% endif %}
+                            {% else %}
+                            <span class="bx-tone-warn" style="font-weight:600;">CNI seule (selfie manquant)</span>
+                            {% endif %}
+                          {% elif p.kyc_selfie_url or p.selfie_url %}
+                          <span class="bx-tone-warn" style="font-weight:600;">Selfie seul (CNI manquante)</span>
                           {% else %}
-                          <span class="bx-tone-danger" style="font-weight:600;">✗ Aucun KYC avancé</span>
+                          <span class="bx-tone-danger" style="font-weight:600;">Pieces non soumises</span>
                           {% endif %}
                         </span>
                       </div>
@@ -957,7 +975,7 @@
                           </span>
                         </span>
                       </div>
-                      {% if p.regime_kyc == 'SENSIBLE_CASIER' or p.reference_contact_nom or p.reference_contact_2_nom %}
+                      {% if p.category.regime_kyc == 'SENSIBLE_CASIER' or p.reference_contact_nom or p.reference_contact_2_nom %}
                       <div class="dossier-info-item">
                         <span class="dossier-info-label">Reference terrain 1</span>
                         <span class="dossier-info-value">{{ p.reference_contact_nom|default:"Manquante" }}{% if p.reference_contact_tel %} · {{ p.reference_contact_tel }}{% endif %}</span>

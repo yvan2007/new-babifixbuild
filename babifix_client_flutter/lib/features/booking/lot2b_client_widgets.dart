@@ -207,12 +207,11 @@ class _ClientSosPanicHoldButtonState extends State<ClientSosPanicHoldButton> {
     final isLight = Theme.of(context).brightness == Brightness.light;
     final fg = isLight ? const Color(0xFF991B1B) : const Color(0xFFFCA5A5);
     final bg = isLight ? const Color(0xFFFFF1F2) : const Color(0xFF2D0A10);
-    return GestureDetector(
-      onLongPressStart: (_) => _startHold(),
-      onLongPressEnd: (_) => _cancelHold(),
-      onTapDown: (_) => _startHold(),
-      onTapUp: (_) => _cancelHold(),
-      onTapCancel: _cancelHold,
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (_) => _startHold(),
+      onPointerUp: (_) => _cancelHold(),
+      onPointerCancel: (_) => _cancelHold(),
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

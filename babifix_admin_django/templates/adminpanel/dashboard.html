@@ -1376,7 +1376,7 @@
             setTimeout(function() { window.location.reload(); }, 650);
           }
         } else {
-          var errMsg = d.error || 'Impossible de recalculer';
+          var errMsg = d.detail || d.message || d.error || 'Impossible de recalculer';
           if (btnEl && window.BabifixAdminUI) {
             window.BabifixAdminUI.setButtonState(btnEl, 'error', 'Échec');
           }

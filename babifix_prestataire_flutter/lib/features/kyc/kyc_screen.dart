@@ -11,8 +11,10 @@ import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/app_palette_mode.dart';
+import '../../shared/data/civ_locations.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import '../../shared/widgets/civ_commune_quartier_picker.dart';
 
 // Constantes
 const _kMaxImgBytes = 3 * 1024 * 1024; // 3 MB
@@ -20,24 +22,8 @@ const _kSteps = [
   'Profil',
   'Identite',
   'Photos',
-  'Accord',
+  'Verification',
   'Envoi',
-];
-
-const _kCommunesAbidjan = [
-  'Cocody',
-  'Yopougon',
-  'Abobo',
-  'Marcory',
-  'Koumassi',
-  'Port-Bouët',
-  'Treichville',
-  'Adjamé',
-  'Plateau',
-  'Attécoubé',
-  'Bingerville',
-  'Songon',
-  'Autre commune'
 ];
 
 class KYCScreen extends StatefulWidget {
@@ -60,6 +46,14 @@ class _KYCScreenState extends State<KYCScreen> {
   // Étape 0 : Paliers & Communes
   String _selectedTier = 'palier_1_proximite'; // palier_1_proximite, palier_2_maitre, palier_3_entreprise
   String _commune = 'Cocody';
+  String _quartier = '';
+  bool _isTaskForceB2b = false;
+  bool _hasExistingRecto = false;
+  bool _hasExistingVerso = false;
+  bool _hasExistingSelfie = false;
+  bool _hasExistingCasier = false;
+  final _firstNameCtrl = TextEditingController();
+  final _lastNameCtrl = TextEditingController();
 
   // Etape 1 : Piece d'identite
   final _cniCtrl = TextEditingController();
@@ -128,6 +122,8 @@ class _KYCScreenState extends State<KYCScreen> {
     _ref2TelCtrl.dispose();
     _entretienRdvCtrl.dispose();
     _entretienLieuCtrl.dispose();
+    _firstNameCtrl.dispose();
+    _lastNameCtrl.dispose();
     super.dispose();
   }
 
@@ -142,11 +138,37 @@ class _KYCScreenState extends State<KYCScreen> {
       ).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final d = jsonDecode(res.body) as Map<String, dynamic>;
+        if (!mounted) return;
         setState(() {
           _statusKyc = d['status'] as String?;
           _rejectReason = d['rejection_reason'] as String?;
           _regimeKyc = '${d['regime_kyc'] ?? 'STANDARD_TERRAIN'}';
           _categoryNom = '${d['category_nom'] ?? ''}';
+          _isTaskForceB2b = d['is_task_force_b2b'] == true;
+          _hasExistingRecto = d['has_cni_recto'] == true;
+          _hasExistingVerso = d['has_cni_verso'] == true;
+          _hasExistingSelfie = d['has_selfie'] == true;
+          _hasExistingCasier = d['has_casier'] == true;
+          final fn = '${d['first_name'] ?? ''}'.trim();
+          final ln = '${d['last_name'] ?? ''}'.trim();
+          if (fn.isNotEmpty) _firstNameCtrl.text = fn;
+          if (ln.isNotEmpty) _lastNameCtrl.text = ln;
+          final cniNum = '${d['cni_number'] ?? ''}'.trim();
+          if (cniNum.isNotEmpty) _cniCtrl.text = cniNum;
+          final cniExp = '${d['cni_expiry'] ?? ''}'.trim();
+          if (cniExp.isNotEmpty) {
+            final parsedExp = DateTime.tryParse(cniExp);
+            if (parsedExp != null) {
+              _expiryDate = parsedExp;
+              _expiryCtrl.text = '${parsedExp.day.toString().padLeft(2, '0')}/${parsedExp.month.toString().padLeft(2, '0')}/${parsedExp.year}';
+            }
+          }
+          final cnmciNum = '${d['cnmci_number'] ?? ''}'.trim();
+          if (cnmciNum.isNotEmpty) _cnmciCtrl.text = cnmciNum;
+          final rccmNum = '${d['rccm_number'] ?? ''}'.trim();
+          if (rccmNum.isNotEmpty) _rccmCtrl.text = rccmNum;
+          final ccNum = '${d['compte_contribuable'] ?? ''}'.trim();
+          if (ccNum.isNotEmpty) _ccCtrl.text = ccNum;
           if (_isSensible) {
             _whatsappRequested = true;
           }
@@ -163,10 +185,16 @@ class _KYCScreenState extends State<KYCScreen> {
           if (rdvAt.isNotEmpty) _entretienRdvCtrl.text = rdvAt;
           if (rdvLieu.isNotEmpty) _entretienLieuCtrl.text = rdvLieu;
           if (d['artisan_tier'] != null && d['artisan_tier'].toString().isNotEmpty) {
-            _selectedTier = d['artisan_tier'].toString();
+            final tVal = d['artisan_tier'].toString();
+            _selectedTier = (tVal == 'palier_3_entreprise' && !_isTaskForceB2b)
+                ? 'palier_2_maitre'
+                : tVal;
           }
-          if (d['commune_rattachement'] != null && d['commune_rattachement'].toString().isNotEmpty) {
-            _commune = d['commune_rattachement'].toString();
+          final rawLoc = '${d['commune_rattachement'] ?? d['ville'] ?? ''}'.trim();
+          if (rawLoc.isNotEmpty) {
+            final parsedLoc = parseCivLocation(rawLoc);
+            _commune = parsedLoc.commune.isNotEmpty ? parsedLoc.commune : 'Cocody';
+            _quartier = parsedLoc.quartier;
           }
           if (d['kyc_cni_mrz'] != null && d['kyc_cni_mrz'].toString().trim().isNotEmpty) {
             _mrzCtrl.text = d['kyc_cni_mrz'].toString().trim();
@@ -186,7 +214,7 @@ class _KYCScreenState extends State<KYCScreen> {
         });
       }
     } catch (_) {}
-    setState(() => _loadingStatus = false);
+    if (mounted) setState(() => _loadingStatus = false);
   }
 
   Future<void> _pickImage(ImageSource source, void Function(Uint8List) onPick) async {
@@ -274,20 +302,41 @@ class _KYCScreenState extends State<KYCScreen> {
       final t = await readStoredApiToken();
       if (t == null) throw Exception('Non authentifié');
 
-      String toB64(Uint8List b) => 'data:image/jpeg;base64,${base64Encode(b)}';
+      String toB64(Uint8List b) {
+        final isPng = b.length >= 4 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
+        final mime = isPng ? 'image/png' : 'image/jpeg';
+        return 'data:$mime;base64,${base64Encode(b)}';
+      }
+
+      if ((_rectoBytes == null && !_hasExistingRecto) ||
+          (_versoBytes == null && !_hasExistingVerso) ||
+          (_selfieBytes == null && !_hasExistingSelfie)) {
+        if (mounted) {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.warning,
+            message: 'Ajoutez les 3 photos requises (CNI recto, verso et selfie).',
+          );
+        }
+        setState(() => _loading = false);
+        return;
+      }
 
       final payload = <String, dynamic>{
         'artisan_tier': _selectedTier,
-        'commune_rattachement': _commune,
+        'commune_rattachement': formatCivLocation(_commune, _quartier),
+        'ville': formatCivLocation(_commune, _quartier),
+        if (_firstNameCtrl.text.trim().isNotEmpty) 'first_name': _firstNameCtrl.text.trim(),
+        if (_lastNameCtrl.text.trim().isNotEmpty) 'last_name': _lastNameCtrl.text.trim(),
         'whatsapp_interview_requested': _isSensible ? true : _whatsappRequested,
         'cni_number': _cniCtrl.text.trim(),
         if (_mrzCtrl.text.trim().isNotEmpty) 'cni_mrz': _mrzCtrl.text.trim(),
         'cni_expiry': _expiryDate != null
             ? '${_expiryDate!.year}-${_expiryDate!.month.toString().padLeft(2, '0')}-${_expiryDate!.day.toString().padLeft(2, '0')}'
             : '',
-        'cni_recto_b64': toB64(_rectoBytes!),
-        'cni_verso_b64': toB64(_versoBytes!),
-        'selfie_b64': toB64(_selfieBytes!),
+        if (_rectoBytes != null) 'cni_recto_b64': toB64(_rectoBytes!),
+        if (_versoBytes != null) 'cni_verso_b64': toB64(_versoBytes!),
+        if (_selfieBytes != null) 'selfie_b64': toB64(_selfieBytes!),
       };
 
       if (_casierBytes != null) {
@@ -354,22 +403,25 @@ class _KYCScreenState extends State<KYCScreen> {
             }
           }
         } catch (_) {}
+        if (!mounted) return;
         setState(() {
           if (score != null) _autoCheckScore = score;
           _autoCheckHints = hints;
           _statusKyc = 'pending';
           _step = 5;
         });
-        if (mounted) {
-          showBabifixToast(
-            context,
-            type: BabifixToastType.success,
-            title: 'Dossier transmis',
-            message: 'Vos pieces KYC sont en cours de verification.',
-          );
-        }
+        showBabifixToast(
+          context,
+          type: BabifixToastType.success,
+          title: 'Dossier transmis',
+          message: 'Vos pieces KYC sont en cours de verification.',
+        );
       } else {
-        final err = jsonDecode(res.body) as Map<String, dynamic>;
+        Map<String, dynamic> err = {};
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map<String, dynamic>) err = decoded;
+        } catch (_) {}
         final fields = err['fields'] as Map? ?? {};
         final rawHints = err['hints'] is List
             ? (err['hints'] as List)
@@ -430,7 +482,7 @@ class _KYCScreenState extends State<KYCScreen> {
         showBabifixToast(context, type: BabifixToastType.error, message: 'Erreur réseau : $e');
       }
     }
-    setState(() => _loading = false);
+    if (mounted) setState(() => _loading = false);
   }
 
   bool get _isLight => widget.paletteMode != AppPaletteMode.blue;
@@ -624,29 +676,18 @@ class _KYCScreenState extends State<KYCScreen> {
           _buildMeritProgressCard(),
         ],
         const SizedBox(height: 20),
-        _sectionTitle('1. Votre commune d\'intervention principale'),
+        _sectionTitle('1. Votre commune et quartier d\'intervention'),
         const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: _card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: _border),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: _commune,
-              isExpanded: true,
-              dropdownColor: _card,
-              style: TextStyle(color: _text, fontWeight: FontWeight.w600, fontSize: 14),
-              items: _kCommunesAbidjan.map((c) {
-                return DropdownMenuItem(value: c, child: Text(c));
-              }).toList(),
-              onChanged: (val) {
-                if (val != null) setState(() => _commune = val);
-              },
-            ),
-          ),
+        CivCommuneQuartierField(
+          commune: _commune,
+          quartier: _quartier,
+          label: '',
+          hint: 'Selectionner commune et quartier',
+          darkSurface: !_isLight,
+          onSelected: (sel) => setState(() {
+            _commune = sel.commune;
+            _quartier = sel.quartier;
+          }),
         ),
         const SizedBox(height: 24),
         _sectionTitle('2. Choisissez votre niveau d\'artisan'),
@@ -676,19 +717,20 @@ class _KYCScreenState extends State<KYCScreen> {
           plafond: 'Missions jusqu\'a 500 000 FCFA',
           icon: Icons.military_tech_rounded,
         ),
-        const SizedBox(height: 14),
-
-        // Palier 3
-        _buildTierOptionCard(
-          id: 'palier_3_entreprise',
-          badgeText: 'NIVEAU 3 · ENTREPRISE',
-          badgeColor: const Color(0xFF22C55E),
-          title: 'Entreprise declaree',
-          subtitle: 'Avec papiers officiels (RCCM)',
-          description: 'Pour les entreprises pouvant faire des factures et prendre de gros chantiers.',
-          plafond: 'Gros chantiers sans limite',
-          icon: Icons.business_rounded,
-        ),
+        if (_isTaskForceB2b) ...[
+          const SizedBox(height: 14),
+          // Palier 3 reserve aux entreprises / Task Force B2B selectionnees par l'admin
+          _buildTierOptionCard(
+            id: 'palier_3_entreprise',
+            badgeText: 'NIVEAU 3 · TASK FORCE B2B',
+            badgeColor: const Color(0xFF22C55E),
+            title: 'Entreprise declaree',
+            subtitle: 'Avec papiers officiels (RCCM)',
+            description: 'Reserve aux partenaires selectionnes pour les missions grands comptes.',
+            plafond: 'Gros chantiers conventionnes',
+            icon: Icons.business_rounded,
+          ),
+        ],
         const SizedBox(height: 28),
 
         _nextButton(
@@ -947,6 +989,32 @@ class _KYCScreenState extends State<KYCScreen> {
         _sectionTitle('Informations de la pièce d\'identité'),
         const SizedBox(height: 12),
         _PremiumField(
+          label: 'Nom de famille (identique a la CNI)',
+          controller: _lastNameCtrl,
+          hint: 'Ex : KOUASSI',
+          icon: Icons.badge_outlined,
+          isLight: _isLight,
+          card: _card,
+          text: _text,
+          muted: _muted,
+          border: _border,
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        _PremiumField(
+          label: 'Prenoms (identiques a la CNI)',
+          controller: _firstNameCtrl,
+          hint: 'Ex : Yvan Jean',
+          icon: Icons.person_outline_rounded,
+          isLight: _isLight,
+          card: _card,
+          text: _text,
+          muted: _muted,
+          border: _border,
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 14),
+        _PremiumField(
           label: 'Numéro de CNI ou Passeport',
           controller: _cniCtrl,
           hint: 'Ex : CI 0123456789',
@@ -1130,7 +1198,9 @@ class _KYCScreenState extends State<KYCScreen> {
               child: _nextButton(
                 label: 'Suivant : Validation',
                 icon: Icons.arrow_forward_rounded,
-                enabled: _rectoBytes != null && _versoBytes != null && _selfieBytes != null,
+                enabled: (_rectoBytes != null || _hasExistingRecto) &&
+                    (_versoBytes != null || _hasExistingVerso) &&
+                    (_selfieBytes != null || _hasExistingSelfie),
                 onTap: () => setState(() => _step = 3),
               ),
             ),
@@ -1142,7 +1212,7 @@ class _KYCScreenState extends State<KYCScreen> {
 
   bool get _sensibleDocsComplete =>
       !_isSensible ||
-      (_casierBytes != null &&
+      ((_casierBytes != null || _hasExistingCasier) &&
           _refNomCtrl.text.trim().length >= 2 &&
           _refTelCtrl.text.trim().length >= 8 &&
           _ref2NomCtrl.text.trim().length >= 2 &&
@@ -1296,17 +1366,15 @@ class _KYCScreenState extends State<KYCScreen> {
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 12),
-          _PremiumField(
+          CivCommuneQuartierField(
+            commune: parseCivLocation(_entretienLieuCtrl.text).commune,
+            quartier: parseCivLocation(_entretienLieuCtrl.text).quartier,
             label: 'Lieu ou commune pour entretien physique',
-            controller: _entretienLieuCtrl,
-            hint: 'Ex : Siege BABIFIX Cocody Riviera',
-            icon: Icons.location_on_outlined,
-            isLight: _isLight,
-            card: _card,
-            text: _text,
-            muted: _muted,
-            border: _border,
-            onChanged: (_) => setState(() {}),
+            hint: 'Choisir la commune du rendez-vous',
+            darkSurface: !_isLight,
+            onSelected: (sel) => setState(() {
+              _entretienLieuCtrl.text = sel.formatted;
+            }),
           ),
         ],
       ),
@@ -1507,6 +1575,7 @@ class _KYCScreenState extends State<KYCScreen> {
           text: _text,
           muted: _muted,
           border: _border,
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 18),
 
@@ -1570,6 +1639,7 @@ class _KYCScreenState extends State<KYCScreen> {
           text: _text,
           muted: _muted,
           border: _border,
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 14),
 
@@ -1583,6 +1653,7 @@ class _KYCScreenState extends State<KYCScreen> {
           text: _text,
           muted: _muted,
           border: _border,
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 18),
 
@@ -1867,10 +1938,16 @@ class _KYCScreenState extends State<KYCScreen> {
   String _scoreSummaryText() {
     final parts = <String>[];
     if (_autoCheckScore != null) {
-      parts.add('Score d\'analyse optique & anti-fraude : $_autoCheckScore / 100.');
+      if (_autoCheckScore! >= 78) {
+        parts.add('Qualite du dossier : tres bonne (en attente de validation finale).');
+      } else if (_autoCheckScore! >= 55) {
+        parts.add('Qualite du dossier : satisfaisante (revue manuelle en cours).');
+      } else {
+        parts.add('Certains elements necessitent une verification approfondie par notre equipe.');
+      }
     }
     if (_autoCheckHints.isNotEmpty) {
-      parts.add('Points notes : ${_autoCheckHints.take(3).join(' · ')}.');
+      parts.add('A verifier : ${_autoCheckHints.take(3).join(' · ')}.');
     }
     if (_meritProgress != null) {
       final c = (_meritProgress!['completed_missions'] as num?)?.toInt() ?? 0;

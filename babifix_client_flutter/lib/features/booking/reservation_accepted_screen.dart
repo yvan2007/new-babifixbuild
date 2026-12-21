@@ -246,7 +246,7 @@ class _ReservationAcceptedScreenState extends State<ReservationAcceptedScreen>
                   ),
                   const Divider(height: 24),
                   _summaryRow(
-                    'Total à payer (incl. commission BABIFIX)',
+                    'Total a payer (incl. protection & garantie)',
                     _formatFcfa(amount),
                     isBold: true,
                   ),

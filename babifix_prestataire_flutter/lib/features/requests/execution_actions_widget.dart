@@ -102,13 +102,7 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
     } on BabifixApiException catch (e) {
       _snack(e.message);
     } catch (_) {
-      await OfflineMissionQueue.instance.enqueueClosingVideo(
-        reference: widget.reservationReference,
-        videoPath: _closingLocalVideoPath ?? '',
-        videoUrlIfUploaded: _closingVideoUrl ?? '',
-        dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
-      );
-      _snack('Hors-ligne : cloture mise en file d\'attente automatique.');
+      _snack('Impossible de demarrer : verifiez votre connexion puis reessayez.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -265,13 +259,18 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
     } on BabifixApiException catch (e) {
       _snack(e.message);
     } catch (_) {
-      await OfflineMissionQueue.instance.enqueueClosingVideo(
-        reference: widget.reservationReference,
-        videoPath: _closingLocalVideoPath ?? '',
-        videoUrlIfUploaded: _closingVideoUrl ?? '',
-        dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
-      );
-      _snack('Hors-ligne : cloture mise en file d\'attente automatique.');
+      final hasVideo = (_closingLocalVideoPath ?? '').isNotEmpty || (_closingVideoUrl ?? '').isNotEmpty;
+      if (hasVideo) {
+        await OfflineMissionQueue.instance.enqueueClosingVideo(
+          reference: widget.reservationReference,
+          videoPath: _closingLocalVideoPath ?? '',
+          videoUrlIfUploaded: _closingVideoUrl ?? '',
+          dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
+        );
+        _snack('Hors-ligne : preuve video mise en file d\'attente automatique.');
+      } else {
+        _snack('Hors-ligne : ajoutez une video de fin de chantier puis reessayez.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -310,7 +309,11 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
     // réservation de DEVIS_ACCEPTE → Confirmee. Le prestataire doit pouvoir
     // démarrer l'intervention dans les DEUX cas (le backend autorise la
     // transition Confirmee → INTERVENTION_EN_COURS tant que l'acompte est validé).
-    final canStart = (s == 'DEVIS_ACCEPTE' || s == 'Confirmee') &&
+    final canStart = (s == 'DEVIS_ACCEPTE' ||
+            s == 'Confirmee' ||
+            s == 'CONFIRMEE' ||
+            s == 'PAID' ||
+            s == 'ASSIGNED') &&
         (_quote?.acompteValide ?? false);
     final canFinish = s == 'INTERVENTION_EN_COURS';
     final acompteEnAttente = s == 'DEVIS_ACCEPTE' &&

@@ -12,6 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
 from .auth import enforce_session_csrf, require_api_auth, verify_token
+from .throttle import check_rate_limit, rate_limited_response
 from .models import DigitalContract, ProAccount, Provider, ProviderAssistant, Reservation
 from .services.digital_contract_service import (
     ensure_contract,
@@ -115,11 +116,22 @@ def api_contracts_list(request):
 @require_api_auth(["prestataire", "client", "admin"])
 def api_contract_request_otp(request, contract_id: int):
     """POST /api/contracts/<id>/request-otp/ : envoie OTP SMS 6 chiffres pour signature."""
-    contract = DigitalContract.objects.filter(pk=contract_id).first()
+    if check_rate_limit(request, "contract_request_otp", max_requests=5, window=120):
+        return rate_limited_response()
+    contract = DigitalContract.objects.select_related("provider").filter(pk=contract_id).first()
     if not contract:
         return JsonResponse({"error": "not_found"}, status=404)
     if not _can_access_contract(request, contract):
         return JsonResponse({"error": "forbidden"}, status=403)
+    if (
+        request.api_role != "admin"
+        and contract.contract_type == DigitalContract.ContractType.B2B_TASK_FORCE
+        and (not contract.provider_id or not getattr(contract.provider, "is_task_force_b2b", False))
+    ):
+        return JsonResponse(
+            {"error": "task_force_required", "detail": "Avenant reserve aux membres de la Task Force B2B."},
+            status=403,
+        )
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "invalid_json"}, status=400)
@@ -132,11 +144,22 @@ def api_contract_request_otp(request, contract_id: int):
 @require_api_auth(["prestataire", "client", "admin"])
 def api_contract_sign(request, contract_id: int):
     """POST /api/contracts/<id>/sign/ : verifie OTP SMS + signature tactile, verrouille PDF."""
-    contract = DigitalContract.objects.filter(pk=contract_id).first()
+    if check_rate_limit(request, "contract_sign", max_requests=8, window=120):
+        return rate_limited_response()
+    contract = DigitalContract.objects.select_related("provider").filter(pk=contract_id).first()
     if not contract:
         return JsonResponse({"error": "not_found"}, status=404)
     if not _can_access_contract(request, contract):
         return JsonResponse({"error": "forbidden"}, status=403)
+    if (
+        request.api_role != "admin"
+        and contract.contract_type == DigitalContract.ContractType.B2B_TASK_FORCE
+        and (not contract.provider_id or not getattr(contract.provider, "is_task_force_b2b", False))
+    ):
+        return JsonResponse(
+            {"error": "task_force_required", "detail": "Avenant reserve aux membres de la Task Force B2B."},
+            status=403,
+        )
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "invalid_json"}, status=400)
@@ -203,14 +226,20 @@ def api_b2b_contract_public(request, signing_token: str):
     if request.method == "GET":
         return JsonResponse({"ok": True, "contract": serialize_contract(contract, request=request)}, status=200)
 
+    if check_rate_limit(request, "b2b_contract_public", max_requests=12, window=120):
+        return rate_limited_response()
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "invalid_json"}, status=400)
 
     action = str(body.get("action") or "").strip().lower()
-    if action == "request_otp" or ("otp_code" not in body and "signature_strokes" not in body and "signature_png_b64" not in body):
+    if action == "request_otp":
         res = request_signature_otp(contract, raw_phone=str(body.get("phone") or ""))
         return JsonResponse(res, status=200 if res.get("ok") else 400)
+    if action and action != "sign":
+        return JsonResponse({"error": "invalid_action", "detail": "Action attendue : request_otp ou sign."}, status=400)
+    if "otp_code" not in body and "code" not in body and "signature_strokes" not in body and "signature_png_b64" not in body:
+        return JsonResponse({"error": "missing_action", "detail": "Precisez action='request_otp' ou fournissez OTP et signature."}, status=400)
 
     res = verify_and_sign_contract(
         contract,

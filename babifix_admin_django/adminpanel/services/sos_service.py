@@ -173,6 +173,7 @@ def find_sector_sos_providers(
             statut=Provider.Status.VALID,
             disponible=True,
             is_deleted=False,
+            is_task_force_b2b=False,
         )
         .select_related("category", "user")
         .defer(

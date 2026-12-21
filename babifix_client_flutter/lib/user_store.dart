@@ -539,6 +539,9 @@ class BabifixUserStore {
     String? name,
     String? email,
     String? phone,
+    String? address,
+    double? latitude,
+    double? longitude,
   }) async {
     try {
       final token = await getApiToken();
@@ -549,6 +552,11 @@ class BabifixUserStore {
       if (phone != null && phone.trim().isNotEmpty) {
         body['phone_e164'] = phone.trim();
       }
+      if (address != null && address.trim().isNotEmpty) {
+        body['address'] = address.trim();
+      }
+      if (latitude != null) body['latitude'] = latitude;
+      if (longitude != null) body['longitude'] = longitude;
       if (body.isEmpty) return;
       await authPost('/api/auth/me', body: jsonEncode(body));
     } catch (_) {
@@ -684,7 +692,7 @@ class BabifixUserStore {
           return 'Un compte existe déjà avec cet email. Connectez-vous.';
         }
         if (code == 'password_too_short') {
-          return 'Mot de passe trop court (6 caractères minimum).';
+          return 'Mot de passe trop court (8 caractères minimum).';
         }
         return code.isNotEmpty ? code : 'Inscription impossible (HTTP ${res.statusCode}).';
       } catch (_) {

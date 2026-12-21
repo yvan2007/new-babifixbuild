@@ -8419,6 +8419,18 @@ class _ClientHomePageState extends State<ClientHomePage>
           'reponses_exigences': flowData['reponses_exigences'],
         if (flowData?['prix_propose'] != null)
           'prix_propose': flowData?['prix_propose'],
+        // Champs Lot 2B (Diaspora, Tiers PIN, Code Gardien, SOS, mode devis)
+        if (flowData?['sos_mode'] == true) 'sos_mode': true,
+        if (flowData?['is_remote_owner'] == true) 'is_remote_owner': true,
+        if (_str(flowData?['access_mode']).isNotEmpty)
+          'access_mode': _str(flowData?['access_mode']),
+        if (_str(flowData?['onsite_contact_name']).isNotEmpty)
+          'onsite_contact_name': _str(flowData?['onsite_contact_name']),
+        if (_str(flowData?['onsite_contact_phone']).isNotEmpty)
+          'onsite_contact_phone': _str(flowData?['onsite_contact_phone']),
+        if (_str(flowData?['affiliate_code']).isNotEmpty)
+          'affiliate_code': _str(flowData?['affiliate_code']),
+        if (flowData?['use_devis'] == true) 'use_devis': true,
       };
       debugPrint('📤 CREATE RESERVATION : URL: $uri');
       debugPrint('📤 BODY: provider_id=${body['provider_id'] ?? "null"}, title=${body['title']}, price=${body['price_fcfa']}');
@@ -8754,8 +8766,33 @@ class _ClientHomePageState extends State<ClientHomePage>
                             }),
                           );
                           if (!ctx.mounted) return;
+                          Map<String, dynamic> j = {};
+                          bool validJson = false;
+                          try {
+                            final parsed = jsonDecode(res.body);
+                            if (parsed is Map<String, dynamic>) {
+                              j = parsed;
+                              validJson = true;
+                            }
+                          } catch (_) {}
+                          if (!validJson && res.statusCode >= 500) {
+                            await ClientOfflineQueue.instance.enqueueArrivalQr(
+                              reference: r.reference,
+                              qrCode: code,
+                              patronPresent: patronPresent,
+                            );
+                            Navigator.pop(ctx);
+                            if (mounted) {
+                              showBabifixToast(
+                                context,
+                                type: BabifixToastType.info,
+                                message: 'Serveur temporairement indisponible : scan QR mis en attente.',
+                              );
+                            }
+                            return;
+                          }
                           Navigator.pop(ctx);
-                          final j = jsonDecode(res.body) as Map<String, dynamic>;
+                          if (!mounted) return;
                           showBabifixToast(
                             context,
                             type: res.statusCode == 200 ? BabifixToastType.success : BabifixToastType.error,
@@ -8769,6 +8806,7 @@ class _ClientHomePageState extends State<ClientHomePage>
                           await ClientOfflineQueue.instance.enqueueArrivalQr(
                             reference: r.reference,
                             qrCode: code,
+                            patronPresent: patronPresent,
                           );
                           if (!ctx.mounted) return;
                           Navigator.pop(ctx);
@@ -9899,11 +9937,12 @@ class _ClientHomePageState extends State<ClientHomePage>
         },
       ));
     }
-    if (r.canViewDevis || r.canAcceptDevis || r.status == 'DEVIS_ENVOYE') {
+    if (r.canViewDevis || r.canAcceptDevis || r.status == 'DEVIS_ENVOYE' || meta.step >= 2) {
       actions.add(_resaActionBtn(
         icon: Icons.description_outlined,
         label: 'Consulter le devis',
-        primary: true,
+        primary: r.canAcceptDevis || r.status == 'DEVIS_ENVOYE',
+        accent: const Color(0xFF4CC9F0),
         onTap: () {
           Navigator.pop(ctx);
           Navigator.of(context).push<void>(
@@ -10012,25 +10051,6 @@ class _ClientHomePageState extends State<ClientHomePage>
                 Navigator.pop(ctx);
                 _rateReservation(r);
               },
-      ));
-    }
-    // Devis : consultable dès qu'un devis a été envoyé (étape ≥ 2), y compris
-    // sur une réservation terminée — photos, diagnostic, montant restent visibles.
-    if (meta.step >= 2) {
-      actions.add(_resaActionBtn(
-        icon: Icons.description_rounded,
-        label: 'Voir le devis',
-        accent: const Color(0xFF4CC9F0),
-        onTap: () {
-          Navigator.pop(ctx);
-          Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) => DevisKanbanScreen(
-                reservationReference: r.reference,
-              ),
-            ),
-          );
-        },
       ));
     }
     if (isCompleted) {
@@ -10266,7 +10286,7 @@ class _ClientHomePageState extends State<ClientHomePage>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Choisissez un moyen (MVP : enregistrement du mode)',
+                  'Choisissez votre moyen de paiement',
                   style: TextStyle(fontSize: 13, color: _textSecondary),
                 ),
                 const SizedBox(height: 14),
@@ -10359,7 +10379,7 @@ class _ClientHomePageState extends State<ClientHomePage>
         showBabifixToast(
         context,
         type: BabifixToastType.success,
-        message: 'Paiement enregistre (MVP).',
+        message: 'Mode de paiement enregistre.',
       );
         await _loadRemoteData();
       } else {

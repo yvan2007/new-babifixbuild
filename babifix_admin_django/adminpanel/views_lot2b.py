@@ -484,10 +484,22 @@ def api_kyc_private_media(request):
     sig = request.GET.get("sig") or ""
     if not verify_signed_kyc_url(path, exp, sig) or ".." in path:
         return JsonResponse({"error": "signed_url_expired_or_invalid"}, status=403)
-    full = Path(settings.MEDIA_ROOT) / path
-    if not full.exists() or not full.is_file():
+    # Les pieces KYC sont stockees dans BASE_DIR/private_kyc (avec repli MEDIA_ROOT pour anciens fichiers)
+    private_root = (Path(settings.BASE_DIR) / "private_kyc").resolve()
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    target = None
+    for root in (private_root, media_root):
+        cand = (root / path).resolve()
+        try:
+            cand.relative_to(root)
+        except ValueError:
+            continue
+        if cand.exists() and cand.is_file():
+            target = cand
+            break
+    if target is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    return FileResponse(open(full, "rb"))
+    return FileResponse(open(target, "rb"))
 
 
 @csrf_exempt
@@ -683,13 +695,17 @@ def api_client_diaspora_watch(request):
     payload, err = _parse_json(request)
     if err:
         return err
+    try:
+        fee_val = Decimal(str(payload.get("monthly_fee_fcfa", 35000) or 35000))
+    except Exception:
+        return JsonResponse({"error": "invalid_monthly_fee"}, status=400)
     sub = DiasporaWatchSubscription.objects.create(
         owner_user_id=uid,
         property_label=str(payload.get("property_label", "Villa Abidjan") or "Villa Abidjan")[:160],
         address_label=str(payload.get("address_label", "") or "")[:255],
         onsite_proxy_name=str(payload.get("onsite_proxy_name", "") or "")[:120],
         onsite_proxy_phone=str(payload.get("onsite_proxy_phone", "") or "")[:32],
-        monthly_fee_fcfa=Decimal(str(payload.get("monthly_fee_fcfa", 35000) or 35000)),
+        monthly_fee_fcfa=fee_val,
         cadence=str(payload.get("cadence", "monthly") or "monthly"),
     )
     return JsonResponse({"ok": True, "subscription_id": sub.id}, status=201)
@@ -703,6 +719,8 @@ def api_prestataire_diaspora_watch_report(request, sub_id: int):
     if not sub:
         return JsonResponse({"error": "not_found"}, status=404)
     prov = Provider.objects.filter(user_id=int(request.api_user_id)).first()
+    if not prov or not getattr(prov, "is_task_force_b2b", False):
+        return JsonResponse({"error": "task_force_required"}, status=403)
     payload, err = _parse_json(request)
     if err:
         return err
@@ -725,8 +743,16 @@ def api_diaspora_watch_report_pdf(request, report_id: int):
         return JsonResponse({"error": "not_found"}, status=404)
     if request.api_role != "admin" and rep.subscription.owner_user_id != int(request.api_user_id):
         return JsonResponse({"error": "forbidden"}, status=403)
-    full = Path(settings.MEDIA_ROOT) / rep.pdf_relative_path
-    if not full.exists():
+    if not rep.pdf_relative_path:
         generate_diaspora_watch_report_pdf(rep)
-        full = Path(settings.MEDIA_ROOT) / rep.pdf_relative_path
+    full = (Path(settings.MEDIA_ROOT) / (rep.pdf_relative_path or "")).resolve()
+    try:
+        full.relative_to(Path(settings.MEDIA_ROOT).resolve())
+    except ValueError:
+        return JsonResponse({"error": "invalid_path"}, status=400)
+    if not full.exists() or not full.is_file():
+        generate_diaspora_watch_report_pdf(rep)
+        full = (Path(settings.MEDIA_ROOT) / (rep.pdf_relative_path or "")).resolve()
+    if not full.exists() or not full.is_file():
+        return JsonResponse({"error": "not_found"}, status=404)
     return FileResponse(open(full, "rb"), content_type="application/pdf")

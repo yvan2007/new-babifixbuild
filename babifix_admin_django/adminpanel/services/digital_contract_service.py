@@ -303,7 +303,7 @@ def _signer_identity_defaults(contract_type: str, provider: Provider | None, pro
     name = ""
     if provider is not None:
         name = provider.nom or ""
-        phone = provider.wallet_phone or getattr(getattr(provider.user, "babifix_profile", None), "phone_e164", "") or ""
+        phone = provider.wallet_phone or getattr(getattr(provider.user, "profile", None), "phone_e164", "") or ""
         email = getattr(provider.user, "email", "") or ""
     elif pro_account is not None:
         name = pro_account.contact_nom or pro_account.raison_sociale or ""
@@ -312,7 +312,7 @@ def _signer_identity_defaults(contract_type: str, provider: Provider | None, pro
     elif user is not None:
         name = user.get_full_name() or user.username
         email = user.email or ""
-        prof = getattr(user, "babifix_profile", None)
+        prof = getattr(user, "profile", None)
         if prof:
             phone = getattr(prof, "phone_e164", "") or ""
     return name.strip()[:160], normalize_phone_e164(phone), email.strip()[:160]
@@ -421,7 +421,7 @@ def request_signature_otp(contract: DigitalContract, *, raw_phone: str = "") -> 
     candidate_phone = normalize_phone_e164(raw_phone) or normalize_phone_e164(contract.signer_phone)
     if not candidate_phone and contract.provider_id:
         prov = contract.provider
-        prof = getattr(prov.user, "babifix_profile", None) if prov and prov.user_id else None
+        prof = getattr(prov.user, "profile", None) if prov and prov.user_id else None
         candidate_phone = normalize_phone_e164(prov.wallet_phone or (getattr(prof, "phone_e164", "") if prof else ""))
     if not candidate_phone and contract.pro_account_id:
         candidate_phone = normalize_phone_e164(contract.pro_account.contact_telephone or "")
@@ -441,12 +441,26 @@ def request_signature_otp(contract: DigitalContract, *, raw_phone: str = "") -> 
         candidate_phone,
         f"BABIFIX Signature {contract.reference} : votre code OTP est {code}. Valide {OTP_TTL_MINUTES} min.",
     )
+    ch_used = sms_res.get("channel", "unknown")
+    if not sms_res.get("ok"):
+        logger.warning(
+            "Echec envoi OTP contrat %s via %s (%s)",
+            contract.reference,
+            ch_used,
+            sms_res.get("reason", "unknown"),
+        )
+        return {
+            "ok": False,
+            "error": "sms_dispatch_failed",
+            "detail": "Impossible d'envoyer le code SMS pour le moment. Verifiez votre numero et reessayez.",
+            "sms_provider": ch_used,
+        }
     return {
         "ok": True,
         "reference": contract.reference,
         "phone_masked": mask_phone_public(candidate_phone),
         "expires_at": contract.otp_expires_at.isoformat(),
-        "sms_provider": sms_res.get("provider", "unknown"),
+        "sms_provider": ch_used,
     }
 
 
@@ -469,7 +483,12 @@ def _draw_tactile_signature(c: canvas.Canvas, x: float, y: float, w: float, h: f
     if raw_b64:
         try:
             payload = raw_b64.split(",", 1)[-1] if "," in raw_b64 else raw_b64
-            img_bytes = base64.b64decode(payload, validate=False)
+            img_bytes = base64.b64decode(payload, validate=True)
+            from PIL import Image
+            with Image.open(io.BytesIO(img_bytes)) as _chk_img:
+                if (_chk_img.format or "").upper() not in ("PNG", "JPEG", "WEBP"):
+                    raise ValueError("Format image signature non autorise")
+                _chk_img.verify()
             img = ImageReader(io.BytesIO(img_bytes))
             c.drawImage(img, x, y, width=w, height=h, preserveAspectRatio=True, mask="auto")
             return
@@ -508,22 +527,29 @@ def _draw_tactile_signature(c: canvas.Canvas, x: float, y: float, w: float, h: f
     span_x = max(1.0, max_x - min_x)
     span_y = max(1.0, max_y - min_y)
 
+    pad = 4.0
+    avail_w = max(1.0, w - 2 * pad)
+    avail_h = max(1.0, h - 2 * pad)
+    # Mise a l'echelle uniforme pour preserver le ratio d'aspect reel du trace
+    scale = min(avail_w / span_x, avail_h / span_y)
+    off_x = x + pad + (avail_w - span_x * scale) / 2.0
+    off_y = y + h - pad - (avail_h - span_y * scale) / 2.0
+
     c.saveState()
     c.setStrokeColor(HexColor("#0F172A"))
     c.setLineWidth(1.6)
     c.setLineCap(1)
     c.setLineJoin(1)
-    pad = 4
     for st in norm_strokes:
         if len(st) < 2:
             continue
-        p0x = x + pad + ((st[0][0] - min_x) / span_x) * (w - 2 * pad)
-        p0y = y + h - pad - ((st[0][1] - min_y) / span_y) * (h - 2 * pad)
+        p0x = off_x + (st[0][0] - min_x) * scale
+        p0y = off_y - (st[0][1] - min_y) * scale
         path = c.beginPath()
         path.moveTo(p0x, p0y)
         for px, py in st[1:]:
-            nx = x + pad + ((px - min_x) / span_x) * (w - 2 * pad)
-            ny = y + h - pad - ((py - min_y) / span_y) * (h - 2 * pad)
+            nx = off_x + (px - min_x) * scale
+            ny = off_y - (py - min_y) * scale
             path.lineTo(nx, ny)
         c.drawPath(path, stroke=1, fill=0)
     c.restoreState()
@@ -578,7 +604,7 @@ def generate_contract_pdf(contract: DigitalContract) -> bytes:
         c.drawString(
             16 * mm,
             19 * mm,
-            f"Horodatage : {signed_str} UTC | IP : {contract.ip_address or 'N/A'} | Tel : {contract.signer_phone or 'N/A'} | Ver : v{contract.version}",
+            f"Horodatage : {signed_str} UTC | IP : {contract.ip_address or 'N/A'} | Tel : {mask_phone_public(contract.signer_phone) or 'N/A'} | Ver : v{contract.version}",
         )
         c.drawString(
             16 * mm,
@@ -830,7 +856,7 @@ def _dispatch_signed_contract_copy(contract: DigitalContract, pdf_bytes: bytes, 
                 subject=f"BABIFIX : Votre {contract.get_contract_type_display()} ({contract.reference}) signe",
                 html_content=html_msg,
                 attachments=[(filename, pdf_bytes, "application/pdf")],
-                async_send=False,
+                async_send=True,
             )
         except Exception as exc:
             logger.warning("Envoi email PDF contrat %s echoue : %s", contract.reference, exc)

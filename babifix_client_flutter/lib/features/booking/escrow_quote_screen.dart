@@ -141,12 +141,13 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
     });
 
     try {
+      final profileName = (await BabifixUserStore.loadProfile())['name']?.trim() ?? '';
       final r = await BabifixUserStore.authPost(
         '/api/paiements/geniuspay/initiate/',
         body: jsonEncode({
           'reservation': q.reservationId,
           'montant': q.amountDueOnline.toInt(),
-          'customer_name': 'Client BABIFIX',
+          'customer_name': profileName.isNotEmpty ? profileName : 'Client',
           'phone': phone,
           'payment_method': _operator,
         }),
@@ -155,9 +156,17 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
       if (!mounted) return;
 
       if (r.statusCode >= 400) {
+        String errMsg = 'Erreur de paiement (${r.statusCode}).';
+        try {
+          final parsed = jsonDecode(r.body);
+          if (parsed is Map) {
+            final d = (parsed['detail'] ?? parsed['message'] ?? parsed['error'] ?? '').toString().trim();
+            if (d.isNotEmpty) errMsg = d;
+          }
+        } catch (_) {}
         setState(() {
           _paying = false;
-          _error = 'Erreur de paiement.';
+          _error = errMsg;
         });
         return;
       }
@@ -204,7 +213,11 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
       reservationRef: widget.reservationReference,
       amount: amount,
       operator: _operator,
-      kind: 'acompte',
+      kind: (q?.isCash ?? false)
+          ? 'cash_fee'
+          : (((q?.isMobile ?? false) && (q?.acompteValide ?? false) && amount > 0)
+              ? 'solde'
+              : 'acompte'),
       startedAtMs: DateTime.now().millisecondsSinceEpoch,
     ));
     _pollTimer = Timer.periodic(const Duration(seconds: 5), (t) async {
@@ -378,7 +391,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                                 ),
                                 Text(
                                   q.isCash
-                                      ? 'Commission securisee en ligne'
+                                      ? 'Frais de protection securises en ligne'
                                       : (isSoldePhase
                                           ? 'Phase 2 · Solde final protege'
                                           : 'Phase 1 · Acompte 30 % cantonne'),
@@ -397,7 +410,7 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                       Text(
                         q.isCash
                             ? "Vous versez maintenant en ligne ${fmtMoney(q.amountDueOnline > 0 ? q.amountDueOnline : q.commissionMontant)}"
-                                "${q.cashMinimumSurplus > 0 ? ' (dont minimum Mobile Money 500 FCFA, deduit du cash)' : ' (commission plateforme)'}. "
+                                "${q.cashMinimumSurplus > 0 ? ' (dont minimum Mobile Money 500 FCFA, deduit du cash)' : ' (Frais de Protection & Garantie)'}. "
                                 "Le reste (${fmtMoney(q.cashRemainderDueToProvider)}) "
                                 "sera paye en especes directement au prestataire a la fin du chantier."
                             : isSoldePhase

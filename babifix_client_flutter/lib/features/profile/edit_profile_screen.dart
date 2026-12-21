@@ -405,6 +405,9 @@ class _EditProfileScreenState extends State<EditProfileScreen>
         name: nameCtrl.text.trim(),
         email: emailCtrl.text.trim(),
         phone: phoneCtrl.text.trim(),
+        address: addressCtrl.text.trim(),
+        latitude: _addrLat,
+        longitude: _addrLng,
       );
       if (_avatarChanged) {
         if (_avatarBytes != null) {
@@ -423,7 +426,6 @@ class _EditProfileScreenState extends State<EditProfileScreen>
       await Future.delayed(const Duration(milliseconds: 500));
       if (!mounted) return;
       widget.onSaved();
-      Navigator.of(context).maybePop();
     } catch (e) {
       if (!mounted) return;
       _showSnack('Échec de l\'enregistrement : $e', error: true);

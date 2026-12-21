@@ -91,9 +91,10 @@ def _validate_cni_format(cni_number: str) -> tuple[bool, str]:
     label = _cni_format_label(cleaned)
     if label:
         return True, ""
-    if re.match(r"^[A-Z0-9]{6,}$", cleaned):
-        return True, ""
-    return False, f"Format non reconnu : '{cni_number}'. Verifiez et re-saisissez."
+    return False, (
+        f"Format de numero CNI/NNI non reconnu : '{cni_number}'. "
+        "Saisissez votre NNI (11 chiffres) ou votre numero de CNI ONECI (ex: CI001234567)."
+    )
 
 
 def _cni_format_label(cleaned: str) -> str:
@@ -142,6 +143,56 @@ def mrz_check_digit(field_str: str) -> str:
     return str(total % 10)
 
 
+def _normalize_identity_tokens(value: str) -> list[str]:
+    """Normalise un nom/prenom (sans accents, majuscules, tokens >= 2 chars)."""
+    import unicodedata
+
+    raw = unicodedata.normalize("NFKD", (value or "").upper())
+    ascii_only = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    tokens = re.findall(r"[A-Z]{2,}", ascii_only)
+    return tokens
+
+
+def check_identity_name_match(
+    expected_full_name: str,
+    doc_surname: str,
+    doc_given_names: str = "",
+    *,
+    expected_first_name: str = "",
+    expected_last_name: str = "",
+) -> tuple[bool, str]:
+    """Compare de facon deterministe le nom et le prenom du profil avec la piece."""
+    expected_parts = _normalize_identity_tokens(
+        f"{expected_last_name} {expected_first_name} {expected_full_name}".strip()
+    )
+    surname_parts = _normalize_identity_tokens(doc_surname)
+    given_parts = _normalize_identity_tokens(doc_given_names)
+    if not expected_parts or not surname_parts:
+        return True, ""
+
+    exp_set = set(expected_parts)
+    if not any(tok in exp_set for tok in surname_parts):
+        return (
+            False,
+            f"Nom de famille sur la piece ({doc_surname}) different du nom du profil.",
+        )
+
+    if given_parts and expected_first_name:
+        first_set = set(_normalize_identity_tokens(expected_first_name))
+        if first_set and not any(tok in first_set for tok in given_parts):
+            return (
+                False,
+                f"Prenom sur la piece ({doc_given_names}) different du prenom du profil.",
+            )
+    elif given_parts and len(exp_set) >= 2:
+        if not any(tok in exp_set for tok in given_parts):
+            return (
+                False,
+                f"Prenom sur la piece ({doc_given_names}) absent du profil declare.",
+            )
+    return True, ""
+
+
 def _parse_mrz_yymmdd(raw: str, *, is_birth: bool) -> Optional[date]:
     if not re.match(r"^\d{6}$", raw or ""):
         return None
@@ -153,7 +204,8 @@ def _parse_mrz_yymmdd(raw: str, *, is_birth: bool) -> Optional[date]:
     if is_birth:
         year = 2000 + yy if yy <= cur_yy else 1900 + yy
     else:
-        year = 2000 + yy if yy <= (cur_yy + 25) % 100 or yy < 80 else 1900 + yy
+        # Les dates d'expiration de CNI modernes sont en 2000+ tant que yy <= cur_yy + 25
+        year = 2000 + yy if yy <= 79 else 1900 + yy
     try:
         return date(year, mm, dd)
     except ValueError:
@@ -166,6 +218,8 @@ def parse_and_validate_mrz_td1(
     expected_cni: str = "",
     expected_expiry: Optional[date] = None,
     expected_name: str = "",
+    expected_first_name: str = "",
+    expected_last_name: str = "",
 ) -> dict[str, Any]:
     """Parse et valide une zone MRZ TD1 (3 lignes de 30 caracteres) CNI ONECI."""
     raw = (mrz_raw or "").strip().upper()
@@ -248,21 +302,25 @@ def parse_and_validate_mrz_td1(
 
     if expected_cni:
         norm_exp = normalize_cni_number(expected_cni)
-        if doc_number and doc_number not in norm_exp and norm_exp not in doc_number:
-            warnings.append(
+        if doc_number and norm_exp and doc_number not in norm_exp and norm_exp not in doc_number:
+            errors.append(
                 f"Numero CNI MRZ ({doc_number}) different du numero saisi ({norm_exp})."
             )
 
     if expected_expiry and expiry_date and expected_expiry != expiry_date:
-        warnings.append(
+        errors.append(
             f"Date expiration MRZ ({expiry_date.isoformat()}) differente de la date saisie ({expected_expiry.isoformat()})."
         )
 
-    if expected_name and surname:
-        norm_expected = re.sub(r"[^A-Z]", "", expected_name.upper())
-        norm_surname = re.sub(r"[^A-Z]", "", surname.upper())
-        if norm_surname and norm_surname not in norm_expected:
-            warnings.append("Nom sur la MRZ legerement different du nom du profil.")
+    name_ok, name_msg = check_identity_name_match(
+        expected_name,
+        surname,
+        given_names,
+        expected_first_name=expected_first_name,
+        expected_last_name=expected_last_name,
+    )
+    if not name_ok:
+        errors.append(name_msg)
 
     return {
         "provided": True,
@@ -664,19 +722,23 @@ def check_cross_provider_duplicates(
         from .models import Provider
 
         norm_cni = normalize_cni_number(cni_number)
-        qs = Provider.objects.filter(is_deleted=False)
+        # Securite anti-fraude : inclure aussi les comptes supprimes/bannis (is_deleted=True)
+        qs = Provider.objects.all()
         if provider_id:
             qs = qs.exclude(pk=provider_id)
 
         # 1. Doublon numero CNI
         if norm_cni and norm_cni != "NONFOURNI" and len(norm_cni) >= 6:
-            for other in qs.exclude(kyc_cni_number="").only("id", "kyc_cni_number"):
+            for other in qs.exclude(kyc_cni_number="").only("id", "kyc_cni_number", "statut", "is_deleted"):
                 if normalize_cni_number(other.kyc_cni_number) == norm_cni:
                     return CheckResult(
                         passed=False,
                         score_contribution=0,
                         label="Unicite CNI inter-comptes",
-                        detail="Ce numero de CNI est deja associe a un autre compte prestataire BABIFIX.",
+                        detail=(
+                            "Ce numero de CNI est deja associe a un autre compte prestataire BABIFIX"
+                            + (" (compte suspendu ou archive)." if other.is_deleted or other.statut == "Refuse" else ".")
+                        ),
                         is_blocking=True,
                     )
 
@@ -1089,17 +1151,24 @@ def can_approve_provider_for_regime(provider, force_without_kyc: bool = False) -
         else "STANDARD_TERRAIN"
     ) or "STANDARD_TERRAIN"
 
-    has_cni_selfie = any(
+    has_cni_doc = any(
         bool((getattr(provider, attr, "") or "").strip())
-        for attr in ("cni_recto_url", "kyc_cni_recto_url", "cni_url", "selfie_url", "kyc_selfie_url")
-    ) or getattr(provider, "kyc_status", "") in ("pending", "under_review", "approved")
+        for attr in ("cni_recto_url", "kyc_cni_recto_url", "cni_url")
+    )
+    has_selfie_doc = any(
+        bool((getattr(provider, attr, "") or "").strip())
+        for attr in ("selfie_url", "kyc_selfie_url")
+    )
+    has_cni_selfie = has_cni_doc and has_selfie_doc
 
     if regime == "SENSIBLE_CASIER":
         casier_ok = bool((getattr(provider, "casier_judiciaire_url", "") or "").strip())
         if not casier_ok:
             return False, "Metier sensible : casier judiciaire (< 3 mois) obligatoire avant validation."
         casier_date = getattr(provider, "casier_date_emission", None)
-        if casier_date and casier_date < (date.today() - timedelta(days=92)):
+        if not casier_date:
+            return False, "Metier sensible : date d'emission du casier judiciaire requise (< 3 mois)."
+        if casier_date < (date.today() - timedelta(days=92)):
             return False, "Metier sensible : le casier judiciaire date de plus de 3 mois."
         refs_ok = (
             bool((getattr(provider, "reference_contact_nom", "") or "").strip())
@@ -1140,6 +1209,8 @@ def run_kyc_verification(
     mrz_text: str = "",
     provider_id: Optional[int] = None,
     provider_name: str = "",
+    expected_first_name: str = "",
+    expected_last_name: str = "",
 ) -> KYCVerificationResult:
     """Execute tous les controles KYC deterministes et retourne un rapport detaille."""
     from django.conf import settings
@@ -1211,6 +1282,8 @@ def run_kyc_verification(
             expected_cni=cni_number,
             expected_expiry=cni_expiry,
             expected_name=provider_name,
+            expected_first_name=expected_first_name,
+            expected_last_name=expected_last_name,
         )
         result.mrz_parsed = mrz_res
         if mrz_res["valid"]:
@@ -1231,8 +1304,9 @@ def run_kyc_verification(
             result.hints.extend(mrz_res["warnings"])
         else:
             err_txt = " ".join(mrz_res["errors"])
-            is_minor_or_expired = any(
-                k in err_txt.lower() for k in ("mineur", "expiree")
+            is_blocking_mrz = any(
+                k in err_txt.lower()
+                for k in ("mineur", "expiree", "different du numero", "differente de la date", "different du nom", "different du prenom", "absent du profil")
             )
             result.checks.append(
                 CheckResult(
@@ -1240,10 +1314,10 @@ def run_kyc_verification(
                     score_contribution=0,
                     label="Signature MRZ ICAO 9303 (ONECI)",
                     detail=err_txt or "MRZ invalide.",
-                    is_blocking=is_minor_or_expired,
+                    is_blocking=is_blocking_mrz,
                 )
             )
-            if is_minor_or_expired:
+            if is_blocking_mrz:
                 blocking_failed = True
             result.hints.extend(mrz_res["errors"])
 
@@ -1450,8 +1524,9 @@ def recalculate_provider_kyc(provider) -> KYCVerificationResult:
     verso_b64, hash_verso = _read_file_bytes(verso_src)
     selfie_b64, hash_selfie = _read_file_bytes(selfie_src)
 
+    user_obj = getattr(provider, "user", None)
     res = run_kyc_verification(
-        cni_number=cni_num or "NON_FOURNI",
+        cni_number=cni_num,
         cni_recto_b64=recto_b64,
         cni_verso_b64=verso_b64,
         selfie_b64=selfie_b64,
@@ -1462,6 +1537,8 @@ def recalculate_provider_kyc(provider) -> KYCVerificationResult:
         mrz_text=getattr(provider, "kyc_cni_mrz", "") or "",
         provider_id=provider.pk,
         provider_name=getattr(provider, "nom", "") or "",
+        expected_first_name=getattr(user_obj, "first_name", "") or "" if user_obj else "",
+        expected_last_name=getattr(user_obj, "last_name", "") or "" if user_obj else "",
     )
 
     provider.auto_check_score = res.score

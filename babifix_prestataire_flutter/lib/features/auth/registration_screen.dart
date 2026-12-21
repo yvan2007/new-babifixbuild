@@ -1635,18 +1635,18 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: ActionChip(
-                              backgroundColor: _villeCtrl.text.contains(c.displayName.split('·').first.trim())
+                              backgroundColor: _villeCtrl.text.trim().toLowerCase() == c.displayName.trim().toLowerCase()
                                   ? const Color(0xFF0284C7)
                                   : const Color(0xFF081220),
                               side: BorderSide(
-                                color: _villeCtrl.text.contains(c.displayName.split('·').first.trim())
+                                color: _villeCtrl.text.trim().toLowerCase() == c.displayName.trim().toLowerCase()
                                     ? const Color(0xFF38BDF8)
                                     : const Color(0xFF1E3250),
                               ),
                               avatar: Icon(
                                 Icons.location_on_rounded,
                                 size: 14,
-                                color: _villeCtrl.text.contains(c.displayName.split('·').first.trim())
+                                color: _villeCtrl.text.trim().toLowerCase() == c.displayName.trim().toLowerCase()
                                     ? Colors.white
                                     : const Color(0xFF38BDF8),
                               ),
@@ -1655,7 +1655,7 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
-                                  color: _villeCtrl.text.contains(c.displayName.split('·').first.trim())
+                                  color: _villeCtrl.text.trim().toLowerCase() == c.displayName.trim().toLowerCase()
                                       ? Colors.white
                                       : const Color(0xFFE2E8F0),
                                 ),

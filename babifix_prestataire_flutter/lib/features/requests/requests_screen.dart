@@ -2535,11 +2535,11 @@ class _RequestsScreenState extends State<RequestsScreen> {
       int expected = int.tryParse(item.amount.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
       try {
         final qResp = await babifixAuthGet(
-          '/api/paiements/escrow/quote/${Uri.encodeComponent(item.reference)}/',
+          '/api/reservations/${Uri.encodeComponent(item.reference)}/payment/quote',
         );
         if (qResp.statusCode == 200) {
           final qData = jsonDecode(qResp.body) as Map<String, dynamic>;
-          final rem = (qData['cash_remainder'] as num?)?.round();
+          final rem = ((qData['cash_remainder'] ?? qData['solde_restant'] ?? qData['montant_restant']) as num?)?.round();
           if (rem != null && rem > 0) expected = rem;
         }
       } catch (_) {}

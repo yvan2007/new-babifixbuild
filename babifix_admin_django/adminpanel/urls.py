@@ -183,7 +183,6 @@ from .views import (
     api_public_payment_methods,
     api_public_providers,
     api_public_provider_availability,
-    api_public_search,
     api_public_vitrine,
     api_reservation_devis,
     api_transcribe_audio,
@@ -840,6 +839,10 @@ urlpatterns = [
     path("api/prestataire/kyc/submit/", api_prestataire_kyc_submit, name="api-prestataire-kyc-submit"),
     path("api/prestataire/kyc/liveness/challenge/", api_prestataire_kyc_liveness_challenge, name="api-prestataire-kyc-liveness-challenge"),
     path("api/prestataire/kyc/liveness/verify/", api_prestataire_kyc_liveness_verify, name="api-prestataire-kyc-liveness-verify"),
+    path("api/prestataire/supervisor/request-call/", api_prestataire_supervisor_request_call, name="api-prestataire-supervisor-request-call"),
+    path("api/prestataire/supervisor/request-call", api_prestataire_supervisor_request_call, name="api-prestataire-supervisor-request-call-noslash"),
+    path("api/auth/change-password", api_auth_change_password, name="api-auth-change-password"),
+    path("api/auth/change-password/", api_auth_change_password, name="api-auth-change-password-slash"),
 
     # ── Voice note avis ───────────────────────────────────────────────────────
     path(

@@ -5,6 +5,7 @@ import '../../user_store.dart';
 import '../../shared/error_utils.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import '../disputes/dispute_open_screen.dart';
 
 class ConfirmTravauxScreen extends StatefulWidget {
   final String reservationReference;
@@ -283,11 +284,14 @@ class _ConfirmTravauxScreenState extends State<ConfirmTravauxScreen> {
                           FilledButton(
                             onPressed: () {
                               Navigator.pop(ctx);
-                              showBabifixToast(
-        context,
-        type: BabifixToastType.info,
-        message: 'Litige ouvert. Un médiateur vous contactera.',
-      );
+                              Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => DisputeOpenScreen(
+                                    reservationReference: widget.reservationReference,
+                                    reservationTitle: (_reservation?['title'] ?? 'Intervention').toString(),
+                                  ),
+                                ),
+                              );
                             },
                             style: FilledButton.styleFrom(
                               backgroundColor: Colors.red,

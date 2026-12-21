@@ -40,11 +40,12 @@ def normalize_phone_e164(raw_phone: str) -> str:
         digits = digits[2:]
     if len(digits) == 10 and digits.startswith("0"):
         return f"+225{digits}"
-    if len(digits) == 8:
-        return f"+22507{digits}"
     if digits.startswith("225") and len(digits) >= 13:
         return f"+{digits}"
-    if len(digits) >= 8:
+    if len(digits) == 8:
+        # Ne plus inventer arbitrairement un prefixe operateur 07 sur un numero incomplet
+        return ""
+    if len(digits) >= 9:
         return f"+{digits}"
     return ""
 
@@ -101,6 +102,7 @@ def send_phone_otp(
     *,
     channel: str = "sms",
     profile=None,
+    expected_role: Optional[str] = None,
 ) -> dict:
     """Genere et envoie un OTP 6 chiffres par SMS ou WhatsApp (hybride .env)."""
     from adminpanel.models import UserProfile
@@ -124,11 +126,10 @@ def send_phone_otp(
 
     if profile is None:
         variants = phone_lookup_variants(phone)
-        profile = (
-            UserProfile.objects.filter(phone_e164__in=variants, active=True, is_deleted=False)
-            .select_related("user")
-            .first()
-        )
+        qs = UserProfile.objects.filter(phone_e164__in=variants, active=True, is_deleted=False)
+        if expected_role:
+            qs = qs.filter(role=expected_role)
+        profile = qs.select_related("user").first()
 
     if profile is not None:
         profile.phone_otp_hash = otp_digest
@@ -167,11 +168,27 @@ def send_phone_otp(
             prefer=ch,
         )
 
-    logger.info("OTP telephone genere pour %s***%s via %s", phone[:6], phone[-2:], dispatch_res.get("channel", ch))
+    ch_used = dispatch_res.get("channel", ch)
+    if not dispatch_res.get("ok"):
+        logger.warning(
+            "Echec envoi OTP telephone pour %s***%s via %s (%s)",
+            phone[:6],
+            phone[-2:],
+            ch_used,
+            dispatch_res.get("reason", "unknown"),
+        )
+        return {
+            "ok": False,
+            "error": "otp_dispatch_failed",
+            "channel": ch_used,
+            "message": "Impossible d'envoyer le code de verification pour le moment. Reessayez ou choisissez un autre canal.",
+        }
+
+    logger.info("OTP telephone genere pour %s***%s via %s", phone[:6], phone[-2:], ch_used)
     return {
         "ok": True,
         "phone_e164": phone,
-        "channel": dispatch_res.get("channel", ch),
+        "channel": ch_used,
         "expires_in": OTP_TTL_SECONDS,
         "existing_account": profile is not None,
     }

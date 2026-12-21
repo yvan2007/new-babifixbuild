@@ -210,21 +210,28 @@ def evaluate_liveness_frames(frames_b64: List[str], expected_sequence: List[str]
         diff01 = cv2.absdiff(img0, img1).mean()
         diff12 = cv2.absdiff(img1, img2).mean()
 
-        if diff01 > 8.0 and diff12 > 8.0:
+        # Verifier que la pose tourne reellement dans les directions attendues ou profil
+        left_ok = (face_centers[1] is None and diff01 > 10.0) or (
+            face_centers[1] is not None and abs(face_centers[1] - center_front) >= 0.04
+        )
+        right_ok = (face_centers[2] is None and diff12 > 10.0) or (
+            face_centers[2] is not None and abs(face_centers[2] - center_front) >= 0.04
+        )
+        if front_detected and diff01 > 8.0 and diff12 > 8.0 and (left_ok or right_ok):
             movement_detected = True
-            details.append(f"Mouvement dynamique confirme (delta texture {diff01:.1f} / {diff12:.1f}).")
+            details.append(f"Mouvement dynamique et orientation confirmes (delta {diff01:.1f} / {diff12:.1f}).")
         else:
-            details.append("Variation insuffisante entre les photos. Le sujet parait statique.")
+            details.append("Orientation ou variation insuffisante entre les captures. Tournez nettement la tete.")
 
         # Score global de vivacité
-        score = 40  # base pour les 3 photos distinctes
+        score = 35  # base pour les 3 photos distinctes
         if front_detected:
-            score += 25
+            score += 30
             details.append("Visage frontal nettement identifie au centre.")
         if movement_detected:
             score += 35
 
-        passed = (score >= 75)
+        passed = (front_detected and movement_detected and score >= 75)
         return LivenessResult(
             passed=passed,
             score=score,
@@ -247,18 +254,19 @@ def evaluate_liveness_frames(frames_b64: List[str], expected_sequence: List[str]
             diff2 = ImageStat.Stat(ImageChops.difference(img1, img2)).mean[0]
 
             movement_detected = (diff1 > 7.0 and diff2 > 7.0)
-            score = 80 if movement_detected else 45
-            passed = (score >= 70)
+            score = 65 if movement_detected else 35
+            # Sans OpenCV, aucune detection faciale certaine : revision manuelle requise
+            passed = False
 
             details.append(f"Analyse Pillow vivacite : variation moyenne {diff1:.1f} et {diff2:.1f}.")
             return LivenessResult(
                 passed=passed,
                 score=score,
                 details=details,
-                front_face_detected=True,
+                front_face_detected=False,
                 movement_detected=movement_detected,
                 distinct_frames=True,
-                rejection_reason=None if passed else "Mouvements faciaux insuffisants detectes.",
+                rejection_reason="Detection faciale indisponible en mode secours : verification manuelle du selfie requise.",
             )
         except Exception as err:
             logger.warning("Erreur analyse Pillow liveness : %s", err)

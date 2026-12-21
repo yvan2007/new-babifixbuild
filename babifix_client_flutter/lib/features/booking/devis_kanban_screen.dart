@@ -17,6 +17,7 @@ import '../../shared/widgets/babifix_phase_widgets.dart';
 import '../../shared/services/babifix_remote_config.dart';
 import '../../user_store.dart';
 import 'escrow_quote_screen.dart';
+import 'lot2a_client_widgets.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
@@ -289,6 +290,8 @@ class _DevisKanbanScreenState extends State<DevisKanbanScreen> {
         ),
         const SizedBox(height: 14),
         DevisCardWidget(devis: _reconciledDevisForCard(devis)),
+        const SizedBox(height: 12),
+        ClientAmendmentsSection(reservationReference: widget.reservationReference),
         if (!devis.estEstimation && _extras != null) ...[
           const SizedBox(height: 14),
           _reglementCard(_extras!),
@@ -425,12 +428,10 @@ class _DevisKanbanScreenState extends State<DevisKanbanScreen> {
             child: Divider(height: 1, color: Color(0xFFE2E8F0)),
           ),
           row('TOTAL PRESTATION', totalClient, bold: true, big: true),
-          if (frais > 0) ...[
-            const SizedBox(height: 6),
-            row('Frais de protection & garantie (visite)', frais,
+          if (frais > 0 && (totalClient - (sousTotal + frais)).abs() > 1) ...[
+            const SizedBox(height: 4),
+            row('Dont frais de service visite', frais,
                 color: BabifixDesign.warning),
-            row('Total paye par le client', totalClient,
-                bold: true, color: BabifixDesign.navy),
           ],
           Padding(
             padding: const EdgeInsets.only(top: 10),

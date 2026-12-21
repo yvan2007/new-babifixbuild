@@ -1786,21 +1786,23 @@ def api_prestataire_contrat_sign(request):
     contract_type = str(body.get("contract_type") or DigitalContract.ContractType.B2C_ARTISAN).strip().upper()
     if contract_type not in (DigitalContract.ContractType.B2C_ARTISAN, DigitalContract.ContractType.B2B_TASK_FORCE):
         contract_type = DigitalContract.ContractType.B2C_ARTISAN
+    if contract_type == DigitalContract.ContractType.B2B_TASK_FORCE and not getattr(provider, "is_task_force_b2b", False):
+        return JsonResponse(
+            {"error": "task_force_required", "detail": "Cet avenant est reserve aux artisans selectionnes en interne dans la Task Force B2B."},
+            status=403,
+        )
 
     contract = ensure_contract(contract_type, provider=provider)
-    require_otp = bool(body.get("require_otp") or body.get("otp_code"))
-    has_tactile = bool(body.get("signature_strokes") or body.get("strokes") or body.get("signature_png_b64"))
-
     res_sign = verify_and_sign_contract(
         contract,
-        otp_code=str(body.get("otp_code") or ""),
+        otp_code=str(body.get("otp_code") or body.get("code") or ""),
         signature_strokes=body.get("signature_strokes") or body.get("strokes"),
         signature_png_b64=str(body.get("signature_png_b64") or ""),
         signer_name=str(body.get("signer_name") or provider.nom),
         raw_phone=str(body.get("phone") or ""),
         ip_address=extract_client_ip(request),
         request=request,
-        skip_otp_compat=not (require_otp and has_tactile),
+        skip_otp_compat=False,
     )
     if not res_sign.get("ok"):
         return JsonResponse(res_sign, status=400)
@@ -1836,20 +1838,55 @@ def api_prestataire_kyc_status(request):
 
     try:
         user = User.objects.get(id=request.api_user_id)
-        provider = Provider.objects.get(user=user)
+        provider = Provider.objects.select_related("category").get(user=user)
     except (User.DoesNotExist, Provider.DoesNotExist):
         return JsonResponse({"error": "provider_not_found"}, status=404)
 
+    profile = getattr(user, "profile", None)
+    regime_kyc = (
+        getattr(provider.category, "regime_kyc", "STANDARD_TERRAIN")
+        if provider.category_id
+        else "STANDARD_TERRAIN"
+    ) or "STANDARD_TERRAIN"
+    phone_val = (getattr(profile, "phone_e164", "") if profile else "") or provider.wallet_phone or ""
+
     return JsonResponse({
         "status": provider.kyc_status,
-        "rejection_reason": provider.kyc_rejection_reason or None,
+        "provider_status": provider.statut,
+        "rejection_reason": provider.kyc_rejection_reason or provider.refusal_reason or None,
+        "regime_kyc": regime_kyc,
+        "category_nom": provider.category.nom if provider.category_id else (provider.specialite or ""),
+        "nom": provider.nom or "",
+        "first_name": user.first_name or "",
+        "last_name": user.last_name or "",
+        "email": user.email or "",
+        "phone_e164": phone_val,
+        "ville": provider.ville or "",
         "artisan_tier": provider.artisan_tier,
-        "commune_rattachement": provider.commune_rattachement,
+        "is_task_force_b2b": bool(getattr(provider, "is_task_force_b2b", False)),
+        "commune_rattachement": provider.commune_rattachement or "",
         "whatsapp_interview_requested": provider.whatsapp_interview_requested,
         "tools_check_passed": provider.tools_check_passed,
         "supervisor_verified_at": provider.supervisor_verified_at.isoformat() if provider.supervisor_verified_at else None,
-        "cnmci_number": provider.cnmci_number,
-        "rccm_number": provider.rccm_number,
+        "cnmci_number": provider.cnmci_number or "",
+        "rccm_number": provider.rccm_number or "",
+        "compte_contribuable": provider.compte_contribuable or "",
+        "cni_number": provider.kyc_cni_number or "",
+        "cni_expiry": provider.kyc_cni_expiry.isoformat() if provider.kyc_cni_expiry else None,
+        "kyc_cni_mrz": provider.kyc_cni_mrz or "",
+        "has_cni_recto": bool(provider.kyc_cni_recto_url or provider.cni_recto_url or provider.cni_url),
+        "has_cni_verso": bool(provider.kyc_cni_verso_url or provider.cni_verso_url),
+        "has_selfie": bool(provider.kyc_selfie_url or provider.selfie_url),
+        "has_casier": bool(provider.casier_judiciaire_url),
+        "casier_date_emission": provider.casier_date_emission.isoformat() if provider.casier_date_emission else None,
+        "reference_contact_nom": provider.reference_contact_nom or "",
+        "reference_contact_tel": provider.reference_contact_tel or "",
+        "reference_contact_2_nom": provider.reference_contact_2_nom or "",
+        "reference_contact_2_tel": provider.reference_contact_2_tel or "",
+        "entretien_physique_rdv_at": provider.entretien_physique_rdv_at.isoformat() if provider.entretien_physique_rdv_at else None,
+        "entretien_physique_lieu": provider.entretien_physique_lieu or "",
+        "auto_check_score": provider.auto_check_score,
+        "auto_check_result": provider.auto_check_result or {},
         "plafond_intervention_fcfa": float(provider.plafond_intervention_fcfa or 100000),
     })
 
@@ -1886,7 +1923,18 @@ def api_prestataire_kyc_submit(request):
 
     # Extraction et validation
     artisan_tier = (payload.get("artisan_tier") or "palier_1_proximite").strip()
+    if artisan_tier == "palier_3_entreprise" and not getattr(provider, "is_task_force_b2b", False):
+        # Les missions corporate/B2B Task Force relevent de la selection interne admin
+        artisan_tier = "palier_2_maitre"
+    if artisan_tier not in ("palier_1_proximite", "palier_2_maitre", "palier_3_entreprise"):
+        artisan_tier = "palier_1_proximite"
     commune_rattachement = (payload.get("commune_rattachement") or "").strip()
+    ville_val = (payload.get("ville") or commune_rattachement or "").strip()[:120]
+    first_name_in = (payload.get("first_name") or payload.get("prenom") or "").strip()[:80]
+    last_name_in = (payload.get("last_name") or payload.get("nom_famille") or "").strip()[:80]
+    full_name_in = (payload.get("nom") or "").strip()[:160]
+    if not full_name_in and (first_name_in or last_name_in):
+        full_name_in = f"{first_name_in} {last_name_in}".strip()
     whatsapp_interview_requested = bool(payload.get("whatsapp_interview_requested", False))
     cnmci_number = (payload.get("cnmci_number") or "").strip()
     cnmci_card = (payload.get("cnmci_card_b64") or "").strip()
@@ -1895,13 +1943,23 @@ def api_prestataire_kyc_submit(request):
     compte_contribuable = (payload.get("compte_contribuable") or "").strip()
     dfe_document = (payload.get("dfe_document_b64") or "").strip()
 
-    cni_number = (payload.get("cni_number") or "").strip()
-    cni_expiry = (payload.get("cni_expiry") or "").strip()
-    cni_mrz = (payload.get("cni_mrz") or "").strip()[:120]
+    cni_number = (payload.get("cni_number") or provider.kyc_cni_number or "").strip()
+    cni_expiry = (payload.get("cni_expiry") or (provider.kyc_cni_expiry.isoformat() if provider.kyc_cni_expiry else "")).strip()
+    cni_mrz = (payload.get("cni_mrz") or provider.kyc_cni_mrz or "").strip()[:120]
     cni_recto = (payload.get("cni_recto_b64") or "").strip()
     cni_verso = (payload.get("cni_verso_b64") or "").strip()
     selfie = (payload.get("selfie_b64") or "").strip()
+    existing_recto_url = (provider.kyc_cni_recto_url or provider.cni_recto_url or provider.cni_url or "").strip()
+    existing_verso_url = (provider.kyc_cni_verso_url or provider.cni_verso_url or "").strip()
+    existing_selfie_url = (provider.kyc_selfie_url or provider.selfie_url or "").strip()
     casier_doc = (payload.get("casier_judiciaire_b64") or "").strip()
+    casier_date_raw = (payload.get("casier_date_emission") or (provider.casier_date_emission.isoformat() if provider.casier_date_emission else "")).strip()
+    casier_date_obj = None
+    if casier_date_raw:
+        try:
+            casier_date_obj = datetime.strptime(casier_date_raw, "%Y-%m-%d").date()
+        except ValueError:
+            casier_date_obj = None
     cert_med_doc = (payload.get("certificat_medical_b64") or "").strip()
     ref_nom = (payload.get("reference_contact_nom") or "").strip()[:120]
     ref_tel = (payload.get("reference_contact_tel") or "").strip()[:32]
@@ -1929,18 +1987,26 @@ def api_prestataire_kyc_submit(request):
     if not cni_number:
         errors["cni_number"] = ["Ce champ est requis."]
     elif len(cni_number) < 5:
-        errors["cni_number"] = ["Numéro de CNI trop court."]
-    if not cni_recto:
+        errors["cni_number"] = ["Numero de CNI trop court."]
+    if not cni_recto and not existing_recto_url:
         errors["cni_recto_b64"] = ["Photo recto requise."]
-    if not cni_verso:
+    if not cni_verso and not existing_verso_url:
         errors["cni_verso_b64"] = ["Photo verso requise."]
-    if not selfie:
+    if not selfie and not existing_selfie_url:
         errors["selfie_b64"] = ["Selfie requis."]
 
     if is_sensitive:
         if not casier_doc and not getattr(provider, "casier_judiciaire_url", ""):
             errors["casier_judiciaire_b64"] = [
                 "Extrait ou recepisse de casier judiciaire requis pour ce metier sensible."
+            ]
+        if not casier_date_obj:
+            errors["casier_date_emission"] = [
+                "Date d'emission du casier judiciaire requise (moins de 3 mois)."
+            ]
+        elif (timezone.now().date() - casier_date_obj).days > 92:
+            errors["casier_date_emission"] = [
+                "Ce casier judiciaire date de plus de 3 mois. Fournissez un extrait recent."
             ]
         if not ref_nom and not getattr(provider, "reference_contact_nom", ""):
             errors["reference_contact_nom"] = [
@@ -2001,11 +2067,26 @@ def api_prestataire_kyc_submit(request):
     def _store(b64: str, prefix: str) -> str:
         try:
             url = _decode_and_save_media(b64, "kyc", prefix)
-            return url or b64
+            return url or ""
         except Exception:
-            return b64
+            return ""
 
-    # Mise à jour fournisseur selon son palier
+    # Mise a jour identite si renseignee
+    user_updates = []
+    if first_name_in and first_name_in != (user.first_name or ""):
+        user.first_name = first_name_in
+        user_updates.append("first_name")
+    if last_name_in and last_name_in != (user.last_name or ""):
+        user.last_name = last_name_in
+        user_updates.append("last_name")
+    if user_updates:
+        user.save(update_fields=user_updates)
+    if full_name_in:
+        provider.nom = full_name_in
+    if ville_val:
+        provider.ville = ville_val
+
+    # Mise à jour fournisseur selon son palier (plafond reste protege jusqu'a approbation admin)
     provider.artisan_tier = artisan_tier
     if commune_rattachement:
         provider.commune_rattachement = commune_rattachement
@@ -2013,21 +2094,32 @@ def api_prestataire_kyc_submit(request):
     if cnmci_number:
         provider.cnmci_number = cnmci_number
     if cnmci_card:
-        provider.cnmci_card_url = _store(cnmci_card, "cnmci_card")
+        saved_cnmci = _store(cnmci_card, "cnmci_card")
+        if saved_cnmci:
+            provider.cnmci_card_url = saved_cnmci
     if rccm_number:
         provider.rccm_number = rccm_number
     if rccm_document:
-        provider.rccm_document_url = _store(rccm_document, "rccm_doc")
+        saved_rccm = _store(rccm_document, "rccm_doc")
+        if saved_rccm:
+            provider.rccm_document_url = saved_rccm
     if compte_contribuable:
         provider.compte_contribuable = compte_contribuable
     if dfe_document:
-        provider.dfe_document_url = _store(dfe_document, "dfe_doc")
+        saved_dfe = _store(dfe_document, "dfe_doc")
+        if saved_dfe:
+            provider.dfe_document_url = saved_dfe
+    if casier_date_obj:
+        provider.casier_date_emission = casier_date_obj
 
-    # Ajustement automatique du plafond d intervention selon le palier
-    if artisan_tier == "palier_3_entreprise":
-        provider.plafond_intervention_fcfa = 10000000
-    elif artisan_tier == "palier_2_maitre":
-        provider.plafond_intervention_fcfa = 500000
+    # Ne pas augmenter le plafond d'intervention tant que l'admin n'a pas valide
+    if provider.statut == Provider.Status.VALID:
+        if artisan_tier == "palier_3_entreprise" and getattr(provider, "is_task_force_b2b", False):
+            provider.plafond_intervention_fcfa = 10000000
+        elif artisan_tier == "palier_2_maitre":
+            provider.plafond_intervention_fcfa = 500000
+        else:
+            provider.plafond_intervention_fcfa = 100000
     else:
         provider.plafond_intervention_fcfa = 100000
 
@@ -2046,6 +2138,8 @@ def api_prestataire_kyc_submit(request):
         mrz_text=cni_mrz,
         provider_id=provider.pk,
         provider_name=provider.nom or "",
+        expected_first_name=first_name_in or user.first_name or "",
+        expected_last_name=last_name_in or user.last_name or "",
     )
     if verification.auto_decision == "rejected":
         blocking_details = [
@@ -2061,9 +2155,11 @@ def api_prestataire_kyc_submit(request):
         provider.auto_check_at = timezone.now()
         provider.kyc_status = "rejected"
         provider.kyc_rejection_reason = " | ".join(blocking_details)[:500] or msg
+        provider.statut = Provider.Status.REFUSED
+        provider.refusal_reason = provider.kyc_rejection_reason
         provider.save(update_fields=[
             "auto_check_score", "auto_check_result", "auto_check_at",
-            "kyc_status", "kyc_rejection_reason",
+            "kyc_status", "kyc_rejection_reason", "statut", "refusal_reason",
         ])
         return JsonResponse(
             {
@@ -2081,9 +2177,17 @@ def api_prestataire_kyc_submit(request):
 
     provider.kyc_cni_number = cni_number
     provider.kyc_cni_mrz = cni_mrz
-    recto_url = _store(cni_recto, "cni_recto")
-    verso_url = _store(cni_verso, "cni_verso")
-    selfie_url = _store(selfie, "selfie")
+    recto_url = _store(cni_recto, "cni_recto") if cni_recto else existing_recto_url
+    verso_url = _store(cni_verso, "cni_verso") if cni_verso else existing_verso_url
+    selfie_url = _store(selfie, "selfie") if selfie else existing_selfie_url
+    if not recto_url or not verso_url or not selfie_url:
+        return JsonResponse(
+            {
+                "error": "media_save_failed",
+                "message": "Impossible d'enregistrer une des photos KYC. Verifiez le format (JPEG/PNG) et reessayez.",
+            },
+            status=400,
+        )
     provider.kyc_cni_recto_url = recto_url
     provider.kyc_cni_verso_url = verso_url
     provider.kyc_selfie_url = selfie_url
@@ -2093,9 +2197,13 @@ def api_prestataire_kyc_submit(request):
     provider.cni_verso_url = verso_url
     provider.selfie_url = selfie_url
     if casier_doc:
-        provider.casier_judiciaire_url = _store(casier_doc, "casier")
+        saved_casier = _store(casier_doc, "casier")
+        if saved_casier:
+            provider.casier_judiciaire_url = saved_casier
     if cert_med_doc:
-        provider.certificat_medical_url = _store(cert_med_doc, "cert_medical")
+        saved_cert = _store(cert_med_doc, "cert_medical")
+        if saved_cert:
+            provider.certificat_medical_url = saved_cert
     if ref_nom:
         provider.reference_contact_nom = ref_nom
     if ref_tel:
@@ -2110,6 +2218,9 @@ def api_prestataire_kyc_submit(request):
         provider.entretien_physique_lieu = rdv_lieu
     provider.kyc_status = "under_review" if verification.auto_decision == "under_review" else "pending"
     provider.kyc_rejection_reason = ""
+    if provider.statut == Provider.Status.REFUSED:
+        provider.statut = Provider.Status.PENDING
+        provider.refusal_reason = ""
     provider.kyc_submitted_at = timezone.now()
     provider.kyc_cni_expiry = expiry_date
     provider.auto_check_score = verification.score
@@ -2118,13 +2229,14 @@ def api_prestataire_kyc_submit(request):
     provider.kyc_image_hashes = verification.image_hashes
 
     provider.save(update_fields=[
+        "nom", "ville", "statut", "refusal_reason",
         "artisan_tier", "commune_rattachement", "whatsapp_interview_requested",
         "cnmci_number", "cnmci_card_url", "rccm_number", "rccm_document_url",
         "compte_contribuable", "dfe_document_url", "plafond_intervention_fcfa",
         "kyc_cni_number", "kyc_cni_mrz", "kyc_cni_recto_url", "kyc_cni_verso_url",
         "kyc_selfie_url", "cni_recto_url", "cni_url", "cni_verso_url", "selfie_url",
         "kyc_status", "kyc_rejection_reason", "kyc_submitted_at", "kyc_cni_expiry",
-        "casier_judiciaire_url", "certificat_medical_url",
+        "casier_judiciaire_url", "casier_date_emission", "certificat_medical_url",
         "reference_contact_nom", "reference_contact_tel",
         "reference_contact_2_nom", "reference_contact_2_tel",
         "entretien_physique_rdv_at", "entretien_physique_lieu",
@@ -2462,6 +2574,7 @@ def api_prestataire_kyc_liveness_verify(request):
             user = User.objects.get(id=request.api_user_id)
             provider = Provider.objects.get(user=user)
             auto_res = provider.auto_check_result or {}
+            already_verified = bool((auto_res.get("liveness") or {}).get("verified"))
             auto_res["liveness"] = {
                 "verified": True,
                 "score": result.score,
@@ -2469,7 +2582,8 @@ def api_prestataire_kyc_liveness_verify(request):
                 "verified_at": timezone.now().isoformat(),
             }
             provider.auto_check_result = auto_res
-            provider.auto_check_score = min(100, (provider.auto_check_score or 0) + 30)
+            if not already_verified:
+                provider.auto_check_score = min(100, (provider.auto_check_score or 0) + 30)
             if len(frames) > 0:
                 from .views import _decode_and_save_media
                 front_url = _decode_and_save_media(frames[0], "kyc", "liveness_verified")
@@ -2486,89 +2600,6 @@ def api_prestataire_kyc_liveness_verify(request):
         "rejection_reason": result.rejection_reason,
         "message": "Vivacite biometrique certifiee avec succes !" if result.passed else "Epreuve de vivacite non concluante.",
     }, status=200 if result.passed else 400)
-
-
-
-
-# ---------------------------------------------------------------------------
-# VIVACITE BIOMETRIQUE ACTIVE (Liveness Challenge Instagram / Banking)
-# ---------------------------------------------------------------------------
-@csrf_exempt
-@require_http_methods(["GET"])
-@require_api_auth(["prestataire", "admin"])
-def api_prestataire_kyc_liveness_challenge(request):
-    """
-    GET /api/prestataire/kyc/liveness/challenge/
-    Delivre un defi aleatoire de vivacite (mouvements de tete) signe et horodate.
-    """
-    from .kyc_liveness import generate_liveness_challenge
-    challenge = generate_liveness_challenge(request.api_user_id)
-    return JsonResponse(challenge, status=200)
-
-
-@csrf_exempt
-@require_http_methods(["POST"])
-@require_api_auth(["prestataire", "admin"])
-def api_prestataire_kyc_liveness_verify(request):
-    """
-    POST /api/prestataire/kyc/liveness/verify/
-    Verifie les 3 captures de mouvement de tete soumises pour le defi de vivacite.
-    Body JSON : {
-        "token": "...",
-        "frames": [ "data:image/jpeg;base64,...", "...", "..." ]
-    }
-    """
-    from .kyc_liveness import verify_challenge_token, evaluate_liveness_frames
-    from django.contrib.auth.models import User
-
-    try:
-        data = json.loads(request.body)
-    except Exception:
-        return JsonResponse({"error": "invalid_json"}, status=400)
-
-    token = (data.get("token") or "").strip()
-    frames = data.get("frames") or []
-
-    is_valid, payload = verify_challenge_token(token, request.api_user_id)
-    if not is_valid:
-        return JsonResponse({
-            "error": "invalid_or_expired_challenge",
-            "message": "Defi de vivacite invalide ou expire. Veuillez regenerer un defi.",
-        }, status=400)
-
-    sequence = payload.get("sequence", ["face_front", "turn_left", "turn_right"])
-    result = evaluate_liveness_frames(frames, sequence)
-
-    if result.passed:
-        try:
-            user = User.objects.get(id=request.api_user_id)
-            provider = Provider.objects.get(user=user)
-            auto_res = provider.auto_check_result or {}
-            auto_res["liveness"] = {
-                "verified": True,
-                "score": result.score,
-                "details": result.details,
-                "verified_at": timezone.now().isoformat(),
-            }
-            provider.auto_check_result = auto_res
-            provider.auto_check_score = min(100, (provider.auto_check_score or 0) + 30)
-            if len(frames) > 0:
-                from .views import _decode_and_save_media
-                front_url = _decode_and_save_media(frames[0], "kyc", "liveness_verified")
-                if front_url:
-                    provider.photo_portrait_url = front_url
-            provider.save(update_fields=["auto_check_result", "auto_check_score", "photo_portrait_url"])
-        except Exception as e:
-            logger.warning("Erreur mise a jour liveness provider : %s", e)
-
-    return JsonResponse({
-        "passed": result.passed,
-        "score": result.score,
-        "details": result.details,
-        "rejection_reason": result.rejection_reason,
-        "message": "Vivacite biometrique certifiee avec succes !" if result.passed else "Epreuve de vivacite non concluante.",
-    }, status=200 if result.passed else 400)
-
 
 
 @csrf_exempt
@@ -2599,15 +2630,26 @@ def api_prestataire_supervisor_request_call(request):
     provider.commune_rattachement = commune
     provider.save(update_fields=["whatsapp_interview_requested", "commune_rattachement"])
 
-    # Numéro du superviseur officiel Babifix (ex: Ligne directe Supervision Terrain)
-    phone_superviseur = "2250700000000"
-    message_preformatte = f"Bonjour Superviseur Babifix ({commune}), je suis {provider.nom} (Palier 1 - {provider.specialite}). Je souhaite passer mon micro-entretien visio de 5 minutes pour valider mes outils et mon profil."
+    import os as _os
     import urllib.parse
-    whatsapp_url = f"https://wa.me/{phone_superviseur}?text={urllib.parse.quote(message_preformatte)}"
+    phone_superviseur = "".join(ch for ch in (_os.getenv("SUPERVISOR_WHATSAPP_PHONE", "") or "") if ch.isdigit())
+    message_preformatte = (
+        f"Bonjour Superviseur Babifix ({commune}), je suis {provider.nom} "
+        f"({provider.specialite}). Je souhaite planifier mon entretien de verification."
+    )
+    whatsapp_url = (
+        f"https://wa.me/{phone_superviseur}?text={urllib.parse.quote(message_preformatte)}"
+        if phone_superviseur
+        else ""
+    )
 
     return JsonResponse({
         "ok": True,
-        "message": "Demande d'entretien enregistree.",
+        "message": (
+            "Demande d'entretien enregistree. Notre superviseur vous recontactera."
+            if not whatsapp_url
+            else "Demande d'entretien enregistree."
+        ),
         "whatsapp_url": whatsapp_url,
         "superviseur_commune": commune,
         "consignes": [

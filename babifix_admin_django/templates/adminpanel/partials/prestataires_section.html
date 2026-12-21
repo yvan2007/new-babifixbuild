@@ -7,8 +7,7 @@
       <span class="section-count">{{ prestataires|length }} resultat(s)</span>
     </div>
     <div class="toolbar-actions">
-      <button class="btn btn--sm btn--outline" onclick="bulkAction('ACCEPT')">Valider selection</button>
-      <button class="btn btn--sm btn--danger" onclick="bulkAction('SUSPEND')">Suspendre</button>
+      <a href="/?section=prestataires" class="btn btn--sm btn--outline">Gerer les validations</a>
     </div>
   </div>
 
@@ -16,7 +15,6 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th><input type="checkbox" id="select-all-providers" onchange="toggleSelectAll(this)"></th>
           <th>Nom</th>
           <th>Specialite</th>
           <th>Ville</th>
@@ -29,7 +27,6 @@
       <tbody>
         {% for p in prestataires %}
         <tr class="data-row" data-id="{{ p.id }}">
-          <td><input type="checkbox" class="provider-select" value="{{ p.id }}"></td>
           <td>
             <div class="cell-primary">
               <span class="cell-name">{{ p.nom }}</span>
@@ -41,8 +38,8 @@
           <td><span class="tag tag--category">{{ p.specialite|default:"N/A" }}</span></td>
           <td>{{ p.ville|default:"N/A" }}</td>
           <td>
-            {% if p.note_moyenne %}
-            <span class="rating-badge">★ {{ p.note_moyenne|floatformat:1 }}</span>
+            {% if p.average_rating %}
+            <span class="rating-badge">★ {{ p.average_rating|floatformat:1 }}</span>
             {% else %}
             <span class="text-muted">-</span>
             {% endif %}
@@ -51,21 +48,17 @@
             <span class="status-badge status-badge--{{ p.statut|lower|slugify }}">{{ p.get_statut_display }}</span>
           </td>
           <td>
-            {% if p.cni_recto %}<span class="kyc-check">✓ CNI</span>{% endif %}
-            {% if p.selfie_verified %}<span class="kyc-check kyc-check--success">✓ Selfie</span>{% endif %}
+            {% if p.kyc_cni_recto_url or p.cni_recto_url or p.cni_url %}<span class="kyc-check">CNI</span>{% endif %}
+            {% if p.kyc_selfie_url or p.selfie_url %}<span class="kyc-check kyc-check--success">Selfie</span>{% endif %}
           </td>
           <td>
             <div class="row-actions">
               <a href="/?section=prestataires&action=view&id={{ p.id }}" class="action-btn" title="Voir"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></a>
-              {% if p.statut == "En attente" %}
-              <button class="action-btn action-btn--success" onclick="validateProvider({{ p.id }}, 'VALID')" title="Valider"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg></button>
-              <button class="action-btn action-btn--danger" onclick="validateProvider({{ p.id }}, 'REFUSE')" title="Refuser"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-              {% endif %}
             </div>
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="8" class="empty-state">Aucun prestataire trouve</td></tr>
+        <tr><td colspan="7" class="empty-state">Aucun prestataire trouve</td></tr>
         {% endfor %}
       </tbody>
     </table>

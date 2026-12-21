@@ -243,7 +243,8 @@
             <td>
               {% if ctr.status == 'SIGNED' %}<span class="bx-pill bx-pill--ok">Signe</span>
               {% elif ctr.status == 'PENDING' %}<span class="bx-pill bx-pill--warn">En attente</span>
-              {% else %}<span class="bx-pill bx-pill--neutral">{{ ctr.status }}</span>{% endif %}
+              {% elif ctr.status == 'SUPERSEDED' %}<span class="bx-pill bx-pill--neutral">Remplace</span>
+              {% else %}<span class="bx-pill bx-pill--neutral">Archive</span>{% endif %}
             </td>
             <td>
               {% if ctr.pdf_relative_path %}
@@ -270,9 +271,9 @@
           <tr>
             <td><code>{{ sos.reservation.reference }}</code></td>
             <td>{{ sos.triggered_by_user.username }}</td>
-            <td>{{ sos.triggered_by_role }}</td>
+            <td>{% if sos.triggered_by_role == 'client' %}Client{% elif sos.triggered_by_role == 'prestataire' %}Artisan{% else %}Equipe{% endif %}</td>
             <td>{{ sos.emergency_sms_sent_to|default:"-" }}</td>
-            <td><span class="bx-pill {% if sos.status == 'OPEN' %}bx-pill--danger{% else %}bx-pill--ok{% endif %}">{{ sos.status }}</span></td>
+            <td><span class="bx-pill {% if sos.status == 'OPEN' %}bx-pill--danger{% else %}bx-pill--ok{% endif %}">{% if sos.status == 'OPEN' %}Ouverte{% elif sos.status == 'RESOLVED' %}Cloturee{% else %}En cours{% endif %}</span></td>
             <td>
               {% if sos.status != 'RESOLVED' %}
               <form method="post">

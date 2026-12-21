@@ -932,7 +932,12 @@ def _services_from_db(
         qs = [p for p in providers if getattr(p, "is_approved", True)]
     else:
         qs = (
-            Provider.objects.filter(statut=Provider.Status.VALID, is_approved=True, is_deleted=False)
+            Provider.objects.filter(
+                statut=Provider.Status.VALID,
+                is_approved=True,
+                is_deleted=False,
+                is_task_force_b2b=False,
+            )
             .select_related("category")
             .defer(*PROVIDER_HEAVY_B64_FIELDS)
         )
@@ -2438,8 +2443,9 @@ def api_admin_bulk_action(request):
         from .kyc_engine import can_approve_provider_for_regime
         approved_ids = []
         blocked = []
+        force_without_kyc = bool(payload.get("force_without_kyc") is True)
         for p in providers:
-            ok_reg, err_reg = can_approve_provider_for_regime(p, force_without_kyc=True)
+            ok_reg, err_reg = can_approve_provider_for_regime(p, force_without_kyc=force_without_kyc)
             if not ok_reg:
                 blocked.append({"id": p.id, "nom": p.nom, "detail": err_reg})
                 continue
@@ -4117,7 +4123,7 @@ def _build_vitrine_live_metrics() -> dict:
         return cached
 
     valid_provs = list(
-        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
+        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False)
         .values("id", "ville", "commune_rattachement", "average_rating", "rating_count")
     )
     providers_count = len(valid_provs)
@@ -4765,7 +4771,9 @@ def api_public_provider_availability(request, provider_id):
     from datetime import date, timedelta
     from .models import PrestataireAvailabilitySlot, PrestataireUnavailability
 
-    prov = Provider.objects.filter(pk=provider_id).first()
+    prov = Provider.objects.filter(
+        pk=provider_id, statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False
+    ).first()
     if not prov:
         return JsonResponse({"error": "not_found"}, status=404)
 
@@ -5713,7 +5721,9 @@ def api_client_conversations(request):
 def api_client_prestataire_detail(request, pk):
     """API client: get single provider detail (avec avis + photos de travaux)."""
     try:
-        p = Provider.objects.filter(pk=int(pk), statut="Valide").first()
+        p = Provider.objects.filter(
+            pk=int(pk), statut="Valide", is_deleted=False, is_task_force_b2b=False
+        ).first()
     except ValueError:
         return JsonResponse({"error": "invalid_provider_id"}, status=400)
     if not p:
@@ -6460,9 +6470,19 @@ def api_client_create_reservation(request):
     fav_provider_obj = None
     _fav_raw = payload.get("favorite_provider_id")
     if _fav_raw and str(_fav_raw).isdigit():
-        fav_provider_obj = Provider.objects.filter(
-            pk=int(_fav_raw), statut=Provider.Status.VALID
-        ).first()
+        fav_qs = Provider.objects.filter(
+            pk=int(_fav_raw), statut=Provider.Status.VALID, is_deleted=False
+        )
+        if not is_remote_owner:
+            fav_qs = fav_qs.filter(is_task_force_b2b=False)
+        else:
+            fav_qs = fav_qs.filter(
+                is_task_force_b2b=True,
+                en_periode_probatoire=False,
+                average_rating__gte=4.7,
+                category__regime_kyc=Category.RegimeKyc.SENSIBLE_CASIER,
+            )
+        fav_provider_obj = fav_qs.first()
         if fav_provider_obj and prov is None:
             prov = fav_provider_obj
             prest_user_id = prov.user_id
@@ -6919,11 +6939,36 @@ def api_prestataire_register(request):
                 },
                 status=400,
             )
+        from datetime import date as _d_chk, timedelta as _td_chk
+        if not _casier_date_obj:
+            return JsonResponse(
+                {
+                    "error": "casier_date_required",
+                    "message": "Metier sensible : la date d'emission du casier judiciaire est obligatoire (< 3 mois).",
+                },
+                status=400,
+            )
+        if _casier_date_obj < (_d_chk.today() - _td_chk(days=92)):
+            return JsonResponse(
+                {
+                    "error": "casier_expired",
+                    "message": "Metier sensible : ce casier judiciaire date de plus de 3 mois.",
+                },
+                status=400,
+            )
         if not ref_nom or not ref_tel:
             return JsonResponse(
                 {
                     "error": "reference_contact_required",
-                    "message": "Metier sensible : nom et telephone d'une personne de reference obligatoires.",
+                    "message": "Metier sensible : nom et telephone du 1er contact de reference obligatoires.",
+                },
+                status=400,
+            )
+        if not ref2_nom or not ref2_tel:
+            return JsonResponse(
+                {
+                    "error": "reference_contact_2_required",
+                    "message": "Metier sensible : nom et telephone du 2e contact de reference terrain obligatoires.",
                 },
                 status=400,
             )
@@ -6940,6 +6985,14 @@ def api_prestataire_register(request):
     if user_id:
         provider = Provider.objects.filter(user_id=user_id).first()
         if provider:
+            if provider.statut == Provider.Status.VALID:
+                return JsonResponse(
+                    {
+                        "error": "already_validated",
+                        "message": "Votre compte prestataire est deja valide. Modifiez vos informations depuis Mon profil.",
+                    },
+                    status=409,
+                )
             provider.nom = nom
             provider.specialite = specialite
             provider.ville = ville
@@ -6954,19 +7007,21 @@ def api_prestataire_register(request):
                 provider.metier_propose = metier_propose_obj
             if spec_answers:
                 provider.spec_answers = spec_answers
-            if provider.statut != Provider.Status.VALID:
-                if photo_portrait_url:
-                    provider.photo_portrait_url = photo_portrait_url
-                if cni_url:
-                    provider.cni_url = cni_url
-                if cni_recto_url:
-                    provider.cni_recto_url = cni_recto_url
-                if cni_verso_url:
-                    provider.cni_verso_url = cni_verso_url
-                if selfie_url:
-                    provider.selfie_url = selfie_url
-                if video_intro_url:
-                    provider.video_intro_url = video_intro_url
+            if photo_portrait_url:
+                provider.photo_portrait_url = photo_portrait_url
+            if cni_url:
+                provider.cni_url = cni_url
+            if cni_recto_url:
+                provider.cni_recto_url = cni_recto_url
+                provider.kyc_cni_recto_url = cni_recto_url
+            if cni_verso_url:
+                provider.cni_verso_url = cni_verso_url
+                provider.kyc_cni_verso_url = cni_verso_url
+            if selfie_url:
+                provider.selfie_url = selfie_url
+                provider.kyc_selfie_url = selfie_url
+            if video_intro_url:
+                provider.video_intro_url = video_intro_url
             if provider.statut == Provider.Status.REFUSED:
                 provider.statut = Provider.Status.PENDING
                 provider.refusal_reason = ""
@@ -6985,8 +7040,11 @@ def api_prestataire_register(request):
                 photo_portrait_url=photo_portrait_url,
                 cni_url=cni_url,
                 cni_recto_url=cni_recto_url,
+                kyc_cni_recto_url=cni_recto_url,
                 cni_verso_url=cni_verso_url,
+                kyc_cni_verso_url=cni_verso_url,
                 selfie_url=selfie_url,
+                kyc_selfie_url=selfie_url,
                 video_intro_url=video_intro_url,
                 category=cat_obj,
                 metier_propose=metier_propose_obj,
@@ -7077,8 +7135,9 @@ def api_prestataire_register(request):
                     return _hashlib.sha256(s.encode()).hexdigest()
 
             from .kyc_engine import run_kyc_verification
+            reg_user = User.objects.filter(pk=user_id).first() if user_id else None
             verification = run_kyc_verification(
-                cni_number=_cni_number or "NON_FOURNI",
+                cni_number=_cni_number,
                 cni_recto_b64=_cni_recto_b64,
                 cni_verso_b64=_cni_verso_b64,
                 selfie_b64=_selfie_b64,
@@ -7089,6 +7148,8 @@ def api_prestataire_register(request):
                 mrz_text=_cni_mrz_text,
                 provider_id=provider.id,
                 provider_name=provider.nom,
+                expected_first_name=(reg_user.first_name if reg_user else "") or "",
+                expected_last_name=(reg_user.last_name if reg_user else "") or "",
             )
             provider.auto_check_score  = verification.score
             provider.auto_check_result = verification.to_dict()
@@ -7100,13 +7161,15 @@ def api_prestataire_register(request):
                     if c.is_blocking and not c.passed
                 ]
                 provider.statut = Provider.Status.REFUSED
+                provider.kyc_status = "rejected"
                 provider.refusal_reason = (
                     " | ".join(blocking_reasons)
-                    or "Vérification automatique échouée (score insuffisant)."
+                    or "Verification automatique echouee (score insuffisant)."
                 )
+                provider.kyc_rejection_reason = provider.refusal_reason[:500]
                 provider.save(update_fields=[
                     "auto_check_score", "auto_check_result", "auto_check_at",
-                    "statut", "refusal_reason",
+                    "statut", "kyc_status", "refusal_reason", "kyc_rejection_reason",
                 ])
                 # Notifier le prestataire du rejet automatique
                 if user_id:
@@ -8408,7 +8471,6 @@ def api_prestataire_me(request):
                 "en_periode_probatoire": bool(getattr(prov, "en_periode_probatoire", False)),
                 "probation_missions_validees": int(getattr(prov, "probation_missions_validees", 0) or 0),
                 "probation_missions_requises": int(getattr(_PC_me.get_solo(), "probation_missions_requises", 5) or 5),
-                "is_task_force_b2b": bool(getattr(prov, "is_task_force_b2b", False)),
                 "bonus_reduction_fcfa": int(_safe_decimal(getattr(prov, "bonus_reduction_fcfa", 0)).quantize(Decimal("1"))),
                 "premium_grace_until": (
                     prov.premium_grace_until.isoformat()
@@ -8826,9 +8888,37 @@ def api_auth_me(request):
                     logger.warning("Avatar non enregistré (données invalides) user=%s", user.id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Echec enregistrement avatar user=%s: %s", user.id, exc)
+        # Adresse principale du profil client (persistee dans ClientSavedAddress)
+        addr_label = str(payload.get("address") or payload.get("address_label") or payload.get("commune") or "").strip()[:255]
+        raw_lat = payload.get("latitude")
+        raw_lon = payload.get("longitude")
+        if addr_label:
+            from .models import ClientSavedAddress
+            try:
+                lat_f = float(raw_lat) if raw_lat not in (None, "") else 5.3600
+                lon_f = float(raw_lon) if raw_lon not in (None, "") else -4.0083
+            except (TypeError, ValueError):
+                lat_f, lon_f = 5.3600, -4.0083
+            default_addr = ClientSavedAddress.objects.filter(user=user, is_default=True).first()
+            if default_addr:
+                default_addr.address_label = addr_label
+                default_addr.latitude = lat_f
+                default_addr.longitude = lon_f
+                default_addr.save(update_fields=["address_label", "latitude", "longitude", "updated_at"])
+            else:
+                ClientSavedAddress.objects.create(
+                    user=user,
+                    label="Domicile",
+                    address_label=addr_label,
+                    latitude=lat_f,
+                    longitude=lon_f,
+                    is_default=True,
+                )
         if fields:
             profile.save(update_fields=fields)
 
+    from .models import ClientSavedAddress
+    def_addr = ClientSavedAddress.objects.filter(user=user, is_default=True).first()
     full_name = (user.first_name or "").strip() or (
         f"{user.first_name} {user.last_name}".strip()
     )
@@ -8841,6 +8931,9 @@ def api_auth_me(request):
             "role": request.api_role,
             "phone_e164": profile.phone_e164 if profile else "",
             "country_code": profile.country_code if profile else "CI",
+            "address": def_addr.address_label if def_addr else "",
+            "latitude": def_addr.latitude if def_addr else None,
+            "longitude": def_addr.longitude if def_addr else None,
             "avatar_url": _safe_photo_url(
                 (profile.avatar_url if profile else "") or "", request
             ),
@@ -9634,7 +9727,9 @@ def api_admin_validate_cash(request, reference):
 @require_api_auth(["admin"])
 def api_admin_provider_detail(request, provider_id):
     """Détail et mise à jour du statut d'un prestataire par l'admin (avec audit)."""
-    prov = Provider.objects.filter(pk=provider_id).first()
+    prov = Provider.objects.filter(
+        pk=provider_id, statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False
+    ).first()
     if not prov:
         return JsonResponse({"error": "not_found"}, status=404)
     if request.method == "GET":
@@ -9659,7 +9754,8 @@ def api_admin_provider_detail(request, provider_id):
     if next_status:
         if next_status == Provider.Status.VALID:
             from .kyc_engine import can_approve_provider_for_regime
-            ok_reg, err_reg = can_approve_provider_for_regime(prov, force_without_kyc=True)
+            force_no_kyc = bool(payload.get("force_without_kyc") is True)
+            ok_reg, err_reg = can_approve_provider_for_regime(prov, force_without_kyc=force_no_kyc)
             if not ok_reg:
                 return JsonResponse({"error": "kyc_regime_incomplete", "detail": err_reg}, status=400)
         prov.statut = next_status
