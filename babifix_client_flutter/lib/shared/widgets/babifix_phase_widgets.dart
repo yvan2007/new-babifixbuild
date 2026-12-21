@@ -519,13 +519,13 @@ class MoneyBreakdownWidget extends StatelessWidget {
           const SizedBox(height: 10),
           if (hasSplit) ...[
             if (totalFournitures > 0)
-              _row(context, 'Pièces & Fournitures (0% comm.)', fmtMoney(totalFournitures),
+              _row(context, 'Pièces & Fournitures (0 % frais)', fmtMoney(totalFournitures),
                   bold: false, useLightStyle: useLightStyle),
             if (totalMainOeuvre > 0)
-              _row(context, 'Main d\'œuvre', fmtMoney(totalMainOeuvre),
+              _row(context, 'Prestation & Main-d\'oeuvre', fmtMoney(totalMainOeuvre),
                   bold: false, useLightStyle: useLightStyle),
             if (fraisGarantieClient > 0)
-              _row(context, 'Frais de garantie (6%)', fmtMoney(fraisGarantieClient),
+              _row(context, 'Frais de protection & garantie', fmtMoney(fraisGarantieClient),
                   color: useLightStyle ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
                   useLightStyle: useLightStyle),
           ] else ...[
@@ -731,12 +731,12 @@ class EscrowStatusBadge extends StatelessWidget {
       icon = Icons.task_alt;
     } else if (!acompteValide) {
       label = strategy == EscrowStrategy.cashCommissionOnly
-          ? 'Acompte commission à verser'
+          ? 'Frais de protection à régler'
           : 'Paiement initial requis';
       color = Colors.orange.shade700;
       icon = Icons.hourglass_top;
     } else if (strategy == EscrowStrategy.cashCommissionOnly) {
-      label = 'Commission encaissée · solde cash à régler';
+      label = 'Protection activée · solde cash à régler';
       color = BabifixDesign.ciBlue;
       icon = Icons.handshake;
     } else {

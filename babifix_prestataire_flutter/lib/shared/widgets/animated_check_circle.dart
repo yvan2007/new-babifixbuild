@@ -30,8 +30,17 @@ class _AnimatedCheckCircleState extends State<AnimatedCheckCircle>
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: widget.duration)
-      ..forward();
+    _ctrl = AnimationController(vsync: this, duration: widget.duration);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _ctrl.value = 1.0;
+    } else if (_ctrl.status == AnimationStatus.dismissed) {
+      _ctrl.forward();
+    }
   }
 
   @override
@@ -42,13 +51,21 @@ class _AnimatedCheckCircleState extends State<AnimatedCheckCircle>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (_, __) => CustomPaint(
-        size: Size.square(widget.size),
-        painter: _CheckPainter(
-          progress: _ctrl.value,
-          color: widget.color,
+    final curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+    );
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedBuilder(
+        animation: curved,
+        builder: (_, __) => CustomPaint(
+          size: Size.square(widget.size),
+          painter: _CheckPainter(
+            progress: curved.value,
+            color: widget.color,
+          ),
         ),
       ),
     );

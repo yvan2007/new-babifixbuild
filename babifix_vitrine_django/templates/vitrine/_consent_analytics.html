@@ -177,8 +177,8 @@
   max-width: 520px;
   border: 1px solid #e2e8f0;
   box-shadow: 0 32px 80px rgba(15,23,42,.28);
-  transform: translateY(20px) scale(.98);
-  transition: transform .3s cubic-bezier(.22,1,.36,1);
+  transform: translateY(18px) scale(.95);
+  transition: transform .26s cubic-bezier(.22,1,.36,1);
 }
 .cookie-modal-overlay.open .cookie-modal { transform: translateY(0) scale(1); }
 .cookie-modal-top {
@@ -386,9 +386,11 @@ html[data-theme="sombre"] .cookie-btn.customize { background: #0b172b; color: #e
 
   if(btnAccept) btnAccept.addEventListener('click', function(){
     saveConsent({ essential: true, analytics: true, marketing: true, date: new Date().toISOString() });
+    if(window.BabifixMotionUI) window.BabifixMotionUI.showToast('Préférences enregistrées', 'Tous les cookies utiles sont activés.', 'success');
   });
   if(btnDecline) btnDecline.addEventListener('click', function(){
     saveConsent({ essential: true, analytics: false, marketing: false, date: new Date().toISOString() });
+    if(window.BabifixMotionUI) window.BabifixMotionUI.showToast('Préférences enregistrées', 'Seuls les cookies essentiels sont conservés.', 'info');
   });
   if(btnCust) btnCust.addEventListener('click', function(){
     var cur = getConsent() || {};
@@ -411,6 +413,7 @@ html[data-theme="sombre"] .cookie-btn.customize { background: #0b172b; color: #e
       date: new Date().toISOString()
     });
     if(modal) modal.classList.remove('open');
+    if(window.BabifixMotionUI) window.BabifixMotionUI.showToast('Préférences enregistrées', 'Vos réglages de confidentialité ont été sauvegardés.', 'success');
   });
   if(modal) modal.addEventListener('click', function(e){
     if(e.target === modal) modal.classList.remove('open');

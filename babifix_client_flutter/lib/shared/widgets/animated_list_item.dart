@@ -1,17 +1,7 @@
-/// AnimatedListItem — Fade + slide animation pour chaque item d'une liste.
-///
-/// L'item entre en glissant légèrement depuis le bas avec un fade.
-/// Le décalage `index * delay` produit un effet de cascade naturel.
-///
-/// Usage :
-///   ListView.builder(
-///     itemCount: items.length,
-///     itemBuilder: (_, i) => AnimatedListItem(
-///       index: i,
-///       child: MyTile(items[i]),
-///     ),
-///   )
+/// AnimatedListItem : entree directionnelle glissee + micro-scale respectant disableAnimations.
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../babifix_design_system.dart';
 
 class AnimatedListItem extends StatefulWidget {
   final int index;
@@ -25,10 +15,10 @@ class AnimatedListItem extends StatefulWidget {
     super.key,
     required this.index,
     required this.child,
-    this.duration = const Duration(milliseconds: 380),
-    this.delayPerIndex = const Duration(milliseconds: 45),
-    this.maxStagger = 12,
-    this.slideFrom = const Offset(0, 0.06),
+    this.duration = const Duration(milliseconds: 220),
+    this.delayPerIndex = const Duration(milliseconds: 35),
+    this.maxStagger = 10,
+    this.slideFrom = const Offset(0, 0.045),
   });
 
   @override
@@ -38,26 +28,48 @@ class AnimatedListItem extends StatefulWidget {
 class _AnimatedListItemState extends State<AnimatedListItem>
     with SingleTickerProviderStateMixin {
   late AnimationController _ctrl;
+  Timer? _delayTimer;
+  bool _started = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(vsync: this, duration: widget.duration);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      _ctrl.value = 1.0;
+      return;
+    }
     final i = widget.index.clamp(0, widget.maxStagger);
-    Future.delayed(widget.delayPerIndex * i, () {
-      if (mounted) _ctrl.forward();
-    });
+    final delay = widget.delayPerIndex * i;
+    if (delay == Duration.zero) {
+      _ctrl.forward();
+    } else {
+      _delayTimer = Timer(delay, () {
+        if (mounted) _ctrl.forward();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _delayTimer?.cancel();
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final curved = CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) return widget.child;
+    final curved = CurvedAnimation(parent: _ctrl, curve: BabifixDesign.curveOut);
     return FadeTransition(
       opacity: curved,
       child: SlideTransition(
@@ -65,7 +77,10 @@ class _AnimatedListItemState extends State<AnimatedListItem>
           begin: widget.slideFrom,
           end: Offset.zero,
         ).animate(curved),
-        child: widget.child,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+          child: widget.child,
+        ),
       ),
     );
   }

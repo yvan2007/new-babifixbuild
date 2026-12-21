@@ -40,6 +40,9 @@ class _Reservation {
   final bool rated;
   final int? ratingNote;
   final bool disputeOuverte;
+  final String missionStatus;
+  final DateTime? clotureCountdownEndAt;
+  final bool arrivalQrVerified;
 
   const _Reservation({
     required this.id,
@@ -56,6 +59,9 @@ class _Reservation {
     required this.rated,
     this.ratingNote,
     required this.disputeOuverte,
+    this.missionStatus = '',
+    this.clotureCountdownEndAt,
+    this.arrivalQrVerified = false,
   });
 
   factory _Reservation.fromJson(Map<String, dynamic> j) => _Reservation(
@@ -73,6 +79,11 @@ class _Reservation {
     rated: j['rated'] as bool? ?? false,
     ratingNote: j['rating_note'] as int?,
     disputeOuverte: j['dispute_ouverte'] as bool? ?? false,
+    missionStatus: (j['mission_status'] ?? '').toString(),
+    clotureCountdownEndAt: DateTime.tryParse(
+      (j['cloture_countdown_end_at'] ?? '').toString(),
+    )?.toLocal(),
+    arrivalQrVerified: j['arrival_qr_verified'] == true,
   );
 
   Color get statusColor {
@@ -279,6 +290,25 @@ class _ReservationsHistoryScreenState extends State<ReservationsHistoryScreen>
             children: [
               Text('Annuler "${r.title}" ? Indiquez un motif (optionnel) :',
                   style: const TextStyle(fontSize: 13)),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: (r.arrivalQrVerified ? _kAmber : _kCyan)
+                      .withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (r.arrivalQrVerified ? _kAmber : _kCyan)
+                        .withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  r.arrivalQrVerified
+                      ? 'L\'artisan est deja arrive sur place : une indemnite forfaitaire de deplacement sera deduite du sequestre.'
+                      : 'Annulation avant H-30 : remboursement integral du sequestre. A partir de H-30 avant le RDV, des frais forfaitaires de deplacement s\'appliquent.',
+                  style: const TextStyle(fontSize: 12, height: 1.35),
+                ),
+              ),
               const SizedBox(height: 10),
               TextField(
                 controller: motifCtrl,
@@ -863,6 +893,8 @@ class _PremiumReservationCard extends StatelessWidget {
       reservation.canCancel ||
       reservation.canRate ||
       reservation.canDispute ||
+      reservation.statut == 'En attente client' ||
+      reservation.missionStatus == 'PENDING_VALIDATION' ||
       reservation.disputeOuverte ||
       reservation.statut == 'Terminee' ||
       reservation.rated;
@@ -894,10 +926,18 @@ class _PremiumReservationCard extends StatelessWidget {
     if (reservation.rated && reservation.ratingNote != null)
       actions.add(_RatingBadge(note: reservation.ratingNote!));
 
-    if (reservation.canDispute)
+    final canOpenDispute = !reservation.disputeOuverte &&
+        (reservation.canDispute ||
+            reservation.statut == 'En attente client' ||
+            reservation.missionStatus == 'PENDING_VALIDATION');
+
+    if (canOpenDispute)
       actions.add(
         _ActionBtn(
-          label: 'Signaler',
+          label: reservation.statut == 'En attente client' ||
+                  reservation.missionStatus == 'PENDING_VALIDATION'
+              ? 'Signaler (Geler 48h)'
+              : 'Signaler',
           icon: Icons.report_rounded,
           color: _kAmber,
           onTap: onDispute,

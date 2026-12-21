@@ -11,7 +11,7 @@ class _AdaptiveCupertinoRoute<T> extends CupertinoPageRoute<T> {
 
   @override
   Duration get transitionDuration {
-    return const Duration(milliseconds: 280);
+    return const Duration(milliseconds: 260);
   }
 
   @override

@@ -17,6 +17,7 @@ import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import 'lot2a_client_widgets.dart';
 
 class DevisDetailScreen extends StatefulWidget {
   final String reservationReference;
@@ -1152,11 +1153,15 @@ class _DevisDetailScreenState extends State<DevisDetailScreen> {
         children: [
           if (hasSplit) ...[
             if (fournitures > 0)
-              _splitRow('Ligne A · Pieces & Fournitures (0% comm.)', _formatMontant(fournitures)),
+              _splitRow('Ligne A · Pieces & Fournitures (0 % frais BABIFIX)', _formatMontant(fournitures)),
             if (mainOeuvre > 0)
-              _splitRow('Ligne B · Main d\'oeuvre', _formatMontant(mainOeuvre)),
+              _splitRow('Ligne B · Prestation & Main-d\'oeuvre', _formatMontant(mainOeuvre)),
             if (fraisGarantie > 0)
-              _splitRow('Frais de garantie (7-14 jours)', _formatMontant(fraisGarantie)),
+              Tooltip(
+                message:
+                    'Paiement bloque sous sequestre + Artisan verifie ONECI + Garantie reprise 14 jours',
+                child: _splitRow('Frais de Protection & Garantie', _formatMontant(fraisGarantie)),
+              ),
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 10),
               child: Divider(color: Color(0x26FFFFFF), height: 1),
@@ -1195,8 +1200,13 @@ class _DevisDetailScreenState extends State<DevisDetailScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Pieces sans commission BABIFIX. Garantie reprise 7-14 jours incluse apres scan QR.',
+            'Pieces 0 % de frais BABIFIX. Frais de Protection : sequestre + artisan verifie ONECI + garantie reprise 7-14 jours.',
             style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8), height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          ClientAmendmentsSection(
+            reservationReference: widget.reservationReference,
+            onUpdated: _loadDevis,
           ),
         ],
       ),

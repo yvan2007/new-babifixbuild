@@ -107,9 +107,17 @@ abstract final class BabifixDesign {
   static const Duration durationFast = Duration(milliseconds: 180);
   static const Duration durationStandard = Duration(milliseconds: 260);
   static const Duration durationSheet = Duration(milliseconds: 340);
+  static const Duration durationSlow = Duration(milliseconds: 420);
 
   static const Curve curveOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const Curve curveSwitch = Cubic(0.32, 0.72, 0.0, 1.0);
+  static const Curve curveSpring = Cubic(0.16, 1.0, 0.3, 1.0);
+  static const Curve curvePop = Cubic(0.22, 1.4, 0.36, 1.0);
+
+  static Duration durationOf(BuildContext context, Duration base) {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return reduce ? Duration.zero : base;
+  }
 
   // ─── Fonds plats / architecturalement sobres ─────────────────────────────
   static const LinearGradient pageGradientWhite = LinearGradient(
@@ -229,4 +237,17 @@ abstract final class BabifixDesign {
 
   static TextStyle caption({required Color color}) =>
       TextStyle(fontSize: 13, color: color, height: 1.35);
+}
+
+/// Comportement de defilement unifie avec rebond elastique en fin de course
+/// sur Android et iOS (jamais d'arret sec donnant l'impression d'un blocage).
+class BabifixScrollBehavior extends MaterialScrollBehavior {
+  const BabifixScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const BouncingScrollPhysics(
+      parent: AlwaysScrollableScrollPhysics(),
+    );
+  }
 }

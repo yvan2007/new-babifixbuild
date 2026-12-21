@@ -1,6 +1,9 @@
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import '../../babifix_design_system.dart';
+import '../../shared/services/haptics_service.dart';
+import '../../shared/widgets/babifix_motion.dart';
 
 /// Compteur global de NOUVELLES demandes (exigences) — alimenté par main.dart
 /// (FCM + chargement) et remis à 0 quand l'onglet Exigences est ouvert. Lu
@@ -204,6 +207,7 @@ class _PrestataireFloatingNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final iconOff = isLight ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
     final textOff = isLight ? const Color(0xFF475569) : const Color(0xFF94A3B8);
     final textOn = isLight ? const Color(0xFF0B1B34) : Colors.white;
@@ -217,11 +221,14 @@ class _PrestataireFloatingNavItem extends StatelessWidget {
 
     return Expanded(
       child: GestureDetector(
-        onTap: onTap,
+        onTap: () {
+          HapticsService.selection();
+          onTap();
+        },
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: const Cubic(0.23, 1, 0.32, 1),
+          duration: reduce ? Duration.zero : BabifixDesign.durationFast,
+          curve: BabifixDesign.curveOut,
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(20),
@@ -231,7 +238,7 @@ class _PrestataireFloatingNavItem extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: reduce ? Duration.zero : BabifixDesign.durationFast,
                 width: selected ? 18 : 0,
                 height: 2.5,
                 margin: const EdgeInsets.only(bottom: 4),
@@ -240,18 +247,23 @@ class _PrestataireFloatingNavItem extends StatelessWidget {
                   color: iconOn,
                 ),
               ),
-              badgeNotifier != null
-                  ? MessagesNavBadge(
-                      notifier: badgeNotifier,
-                      icon: icon,
-                      iconColor: activeIconColor,
-                      iconSize: 21,
-                    )
-                  : Icon(
-                      icon,
-                      size: 21,
-                      color: activeIconColor,
-                    ),
+              BabifixBlurMorph(
+                duration: BabifixDesign.durationTap,
+                child: badgeNotifier != null
+                    ? MessagesNavBadge(
+                        key: ValueKey('nav-badge-$label-$selected'),
+                        notifier: badgeNotifier,
+                        icon: icon,
+                        iconColor: activeIconColor,
+                        iconSize: 21,
+                      )
+                    : Icon(
+                        icon,
+                        key: ValueKey('nav-ico-$label-$selected'),
+                        size: 21,
+                        color: activeIconColor,
+                      ),
+              ),
               const SizedBox(height: 2),
               Text(
                 label,

@@ -427,3 +427,133 @@ class PlatformConfigAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+from .models import (
+    CalendarBlock as _CalendarBlock,
+    ClientRiskProfile as _ClientRiskProfile,
+    DigitalContract as _DigitalContract,
+    MissionAmendment as _MissionAmendment,
+    MissionSquadMember as _MissionSquadMember,
+    ProviderAssistant as _ProviderAssistant,
+    WarrantyClaim as _WarrantyClaim,
+)
+
+
+@admin.register(_ProviderAssistant)
+class ProviderAssistantAdmin(admin.ModelAdmin):
+    list_display = ("full_name", "provider", "role", "status", "is_active", "created_at")
+    list_filter = ("role", "status", "is_active")
+    search_fields = ("full_name", "provider__nom", "cni_number")
+    raw_id_fields = ("provider", "delegated_user", "approved_by")
+
+
+@admin.register(_MissionSquadMember)
+class MissionSquadMemberAdmin(admin.ModelAdmin):
+    list_display = ("reservation", "provider", "role", "forfait_fcfa", "quote_part_pct", "arrival_qr_verified", "wallet_credited_at")
+    list_filter = ("role", "arrival_qr_verified")
+    search_fields = ("reservation__reference", "provider__nom")
+    raw_id_fields = ("reservation", "provider")
+
+
+@admin.register(_DigitalContract)
+class DigitalContractAdmin(admin.ModelAdmin):
+    list_display = ("reference", "contract_type", "version", "status", "signer_name", "signed_at")
+    list_filter = ("contract_type", "status", "version")
+    search_fields = ("reference", "signer_name", "signer_phone")
+    readonly_fields = ("document_hash", "otp_hash", "pdf_relative_path", "signed_at", "created_at")
+    raw_id_fields = ("user", "provider", "pro_account")
+
+
+@admin.register(_CalendarBlock)
+class CalendarBlockAdmin(admin.ModelAdmin):
+    list_display = ("provider", "block_type", "color_code", "start_at", "end_at", "buffer_minutes", "is_active")
+    list_filter = ("block_type", "color_code", "is_active")
+    search_fields = ("provider__nom", "title")
+    raw_id_fields = ("provider", "reservation", "devis")
+
+
+@admin.register(_MissionAmendment)
+class MissionAmendmentAdmin(admin.ModelAdmin):
+    list_display = ("id", "reservation", "provider", "line_a_parts", "line_b_labor", "status", "created_at")
+    list_filter = ("status",)
+    search_fields = ("reservation__reference", "provider__nom", "description")
+    raw_id_fields = ("reservation", "provider", "hardware_disbursement")
+
+
+@admin.register(_WarrantyClaim)
+class WarrantyClaimAdmin(admin.ModelAdmin):
+    list_display = ("id", "parent_mission", "status", "deadline_at", "funded_by_guarantee_pool", "guarantee_amount_fcfa")
+    list_filter = ("status", "funded_by_guarantee_pool")
+    search_fields = ("parent_mission__reference", "original_provider__nom")
+    raw_id_fields = ("parent_mission", "replacement_mission", "client_user", "original_provider", "assigned_provider")
+
+
+@admin.register(_ClientRiskProfile)
+class ClientRiskProfileAdmin(admin.ModelAdmin):
+    list_display = ("user", "phone_key", "bad_faith_count", "grave_report_count", "cash_disabled", "suspended", "updated_at")
+    list_filter = ("cash_disabled", "suspended")
+    search_fields = ("user__username", "phone_key")
+    raw_id_fields = ("user",)
+
+
+from .models import (
+    AffiliatePartner as _AffiliatePartner,
+    AffiliateReferralPayout as _AffiliateReferralPayout,
+    DiasporaWatchSubscription as _DiasporaWatchSubscription,
+    DiasporaWatchVisitReport as _DiasporaWatchVisitReport,
+    FinancialReconciliationLog as _FinancialReconciliationLog,
+    LeakageRiskReport as _LeakageRiskReport,
+    LedgerEntry as _LedgerEntry,
+    LiveTrackingSession as _LiveTrackingSession,
+    PendingFinancialApproval as _PendingFinancialApproval,
+    PropertyEquipmentLog as _PropertyEquipmentLog,
+    SeasonalBundle as _SeasonalBundle,
+    SeasonalBundleSubscription as _SeasonalBundleSubscription,
+    SOSPanicAlert as _SOSPanicAlert,
+    SurgePricingRule as _SurgePricingRule,
+    WalletVoucher as _WalletVoucher,
+)
+
+for _m in (
+    _SurgePricingRule,
+    _AffiliatePartner,
+    _AffiliateReferralPayout,
+    _SeasonalBundle,
+    _SeasonalBundleSubscription,
+    _PropertyEquipmentLog,
+    _LiveTrackingSession,
+    _FinancialReconciliationLog,
+    _PendingFinancialApproval,
+    _SOSPanicAlert,
+    _WalletVoucher,
+    _LeakageRiskReport,
+    _DiasporaWatchSubscription,
+    _DiasporaWatchVisitReport,
+):
+    admin.site.register(_m)
+
+
+@admin.register(_LedgerEntry)
+class LedgerEntryAdmin(admin.ModelAdmin):
+    list_display = ("entry_group_ref", "account_code", "debit_fcfa", "credit_fcfa", "is_reversal", "created_at")
+    list_filter = ("account_code", "is_reversal")
+    search_fields = ("entry_group_ref", "note", "reservation__reference")
+    readonly_fields = (
+        "entry_group_ref",
+        "account_code",
+        "debit_fcfa",
+        "credit_fcfa",
+        "reservation",
+        "actor_user",
+        "note",
+        "is_reversal",
+        "reverses_entry",
+        "created_at",
+    )
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

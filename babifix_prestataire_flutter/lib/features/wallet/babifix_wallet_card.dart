@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../babifix_design_system.dart';
+import '../../shared/services/haptics_service.dart';
 import '../../shared/widgets/animated_money.dart';
+import '../../shared/widgets/babifix_motion.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 import '../../shared/widgets/payment_method_logo.dart';
 
@@ -370,7 +372,6 @@ class _BabifixWalletCardState extends State<BabifixWalletCard>
   }
 
   Widget _buildRecto(_TierPalette p, Offset tilt) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -514,18 +515,28 @@ class _BabifixWalletCardState extends State<BabifixWalletCard>
                         ),
                         if (widget.onToggleHidden != null &&
                             !widget.compactPreview) ...[
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 2),
                           GestureDetector(
-                            onTap: widget.onToggleHidden,
+                            onTap: () {
+                              HapticsService.selection();
+                              widget.onToggleHidden?.call();
+                            },
                             behavior: HitTestBehavior.opaque,
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(
-                                widget.hidden
-                                    ? Icons.visibility_off_rounded
-                                    : Icons.visibility_rounded,
-                                size: 15,
-                                color: Colors.white.withValues(alpha: 0.70),
+                            child: SizedBox(
+                              width: 44,
+                              height: 36,
+                              child: Center(
+                                child: BabifixBlurMorph(
+                                  duration: BabifixDesign.durationTap,
+                                  child: Icon(
+                                    widget.hidden
+                                        ? Icons.visibility_off_rounded
+                                        : Icons.visibility_rounded,
+                                    key: ValueKey(widget.hidden),
+                                    size: 16,
+                                    color: Colors.white.withValues(alpha: 0.78),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -533,10 +544,9 @@ class _BabifixWalletCardState extends State<BabifixWalletCard>
                       ],
                     ),
                     const SizedBox(height: 3),
-                    AnimatedSwitcher(
-                      duration: reduce
-                          ? Duration.zero
-                          : const Duration(milliseconds: 200),
+                    BabifixBlurMorph(
+                      duration: BabifixDesign.durationFast,
+                      blurSigma: 3.2,
                       child: FittedBox(
                         key: ValueKey<bool>(widget.hidden),
                         fit: BoxFit.scaleDown,

@@ -351,6 +351,7 @@ class EscrowQuote {
   final double cautionDeduiteMontant;
   final double remiseFidelite;
   final double cashMinimumSurplus;
+  final double fraisGarantieClientMontant;
 
   const EscrowQuote({
     required this.reference,
@@ -373,6 +374,7 @@ class EscrowQuote {
     this.cautionDeduiteMontant = 0,
     this.remiseFidelite = 0,
     this.cashMinimumSurplus = 0,
+    this.fraisGarantieClientMontant = 0,
   });
 
   /// Taux REEL (envoye par le serveur, ex. 18). NE PAS le reconstituer en
@@ -405,6 +407,8 @@ class EscrowQuote {
         cautionDeduiteMontant: _asDouble(j['caution_deduite_montant']),
         remiseFidelite: _asDouble(j['remise_fidelite']),
         cashMinimumSurplus: _asDouble(j['cash_minimum_surplus']),
+        fraisGarantieClientMontant:
+            _asDouble(j['frais_garantie_client_montant']),
       );
 
   bool get isCash => strategy == EscrowStrategy.cashCommissionOnly;

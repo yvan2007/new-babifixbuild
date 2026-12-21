@@ -12,6 +12,8 @@ import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../json_utils.dart';
 import '../../services/babifix_api.dart';
+import '../../services/lot2a_client_api.dart';
+import 'lot2b_client_widgets.dart';
 import '../chat/chat_room_screen.dart';
 import '../../shared/geo_utils.dart';
 import '../../shared/services/nominatim_geocode.dart';
@@ -136,8 +138,14 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
   final _addressCtrl = TextEditingController();
   final _repereCtrl = TextEditingController();
   final _msgCtrl = TextEditingController();
+  final _onsiteNameCtrl = TextEditingController();
+  final _onsitePhoneCtrl = TextEditingController();
+  final _affiliateCodeCtrl = TextEditingController();
+  bool _isRemoteOwner = false;
+  String _accessMode = '';
   bool _submitting = false;
   String _paymentType = 'ESPECES';
+  bool _cashDisabled = false;
   bool _isUrgent = false;
   Map<String, dynamic>? _sosPreview;
   int _alertedSosCount = 0;
@@ -170,6 +178,22 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     _loadSavedAddresses();
     _loadRequirements();
     _loadSosPreview();
+    _loadClientRiskFlags();
+  }
+
+  Future<void> _loadClientRiskFlags() async {
+    try {
+      final logged = await BabifixUserStore.isLoggedIn();
+      if (!logged) return;
+      final flags = await Lot2aClientApi.fetchRiskStatus();
+      if (!mounted) return;
+      if (flags['cash_disabled'] == true) {
+        setState(() {
+          _cashDisabled = true;
+          if (_paymentType == 'ESPECES') _paymentType = 'MOBILE_MONEY';
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadSosPreview() async {
@@ -195,6 +219,9 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
     _addressCtrl.dispose();
     _repereCtrl.dispose();
     _msgCtrl.dispose();
+    _onsiteNameCtrl.dispose();
+    _onsitePhoneCtrl.dispose();
+    _affiliateCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -736,7 +763,15 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
         'scheduled_date': _selectedDate!.toIso8601String().split('T')[0],
       'is_urgent': _isUrgent,
       if (useSosMode) 'sos_mode': true,
-      'payment_type': _paymentType,
+      'payment_type': _isRemoteOwner ? 'MOBILE_MONEY' : _paymentType,
+      if (_isRemoteOwner) 'is_remote_owner': true,
+      if (_accessMode.isNotEmpty) 'access_mode': _accessMode,
+      if (_onsiteNameCtrl.text.trim().isNotEmpty)
+        'onsite_contact_name': _onsiteNameCtrl.text.trim(),
+      if (_onsitePhoneCtrl.text.trim().isNotEmpty)
+        'onsite_contact_phone': _onsitePhoneCtrl.text.trim(),
+      if (_affiliateCodeCtrl.text.trim().isNotEmpty)
+        'affiliate_code': _affiliateCodeCtrl.text.trim(),
       if (!useSosMode && widget.providerId != null) 'provider_id': widget.providerId,
       if (!useSosMode && widget.providerName != null) 'prestataire_name': widget.providerName,
     };
@@ -989,8 +1024,21 @@ class _BookingFlowScreenState extends State<BookingFlowScreen> {
           isUrgent: _isUrgent,
           onUrgentChanged: (v) => setState(() => _isUrgent = v),
           sosPreview: _sosPreview,
-          paymentType: _paymentType,
+          paymentType: _isRemoteOwner ? 'MOBILE_MONEY' : _paymentType,
+          cashDisabled: _cashDisabled || _isRemoteOwner,
           onPaymentTypeChanged: (v) => setState(() => _paymentType = v),
+          lot2bExtraPanel: BookingLot2bSecurityCard(
+            isRemoteOwner: _isRemoteOwner,
+            accessMode: _accessMode,
+            onsiteNameController: _onsiteNameCtrl,
+            onsitePhoneController: _onsitePhoneCtrl,
+            affiliateCodeController: _affiliateCodeCtrl,
+            onRemoteOwnerChanged: (v) => setState(() {
+              _isRemoteOwner = v;
+              if (v && _paymentType == 'ESPECES') _paymentType = 'MOBILE_MONEY';
+            }),
+            onAccessModeChanged: (m) => setState(() => _accessMode = m),
+          ),
           onConfirm: _submit,
           onBack: () => _goTo(1),
           submitting: _submitting,
@@ -2549,7 +2597,9 @@ class _StepDisponibilite extends StatelessWidget {
     required this.onUrgentChanged,
     this.sosPreview,
     required this.paymentType,
+    this.cashDisabled = false,
     required this.onPaymentTypeChanged,
+    this.lot2bExtraPanel,
     required this.onConfirm,
     required this.onBack,
     required this.submitting,
@@ -2568,7 +2618,9 @@ class _StepDisponibilite extends StatelessWidget {
   final ValueChanged<bool> onUrgentChanged;
   final Map<String, dynamic>? sosPreview;
   final String paymentType;
+  final bool cashDisabled;
   final ValueChanged<String> onPaymentTypeChanged;
+  final Widget? lot2bExtraPanel;
   final Future<void> Function() onConfirm;
   final VoidCallback onBack;
   final bool submitting;
@@ -2708,27 +2760,36 @@ class _StepDisponibilite extends StatelessWidget {
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(
-                            child: _PaymentOption(
-                              icon: Icons.payments_rounded,
-                              label: 'Especes',
-                              subtitle: 'Sur place',
-                              selected: paymentType == 'ESPECES',
-                              onTap: () => onPaymentTypeChanged('ESPECES'),
+                          if (!cashDisabled) ...[
+                            Expanded(
+                              child: _PaymentOption(
+                                icon: Icons.payments_rounded,
+                                label: 'Especes',
+                                subtitle: 'Sur place',
+                                selected: paymentType == 'ESPECES',
+                                onTap: () => onPaymentTypeChanged('ESPECES'),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
+                            const SizedBox(width: 10),
+                          ],
                           Expanded(
                             child: _PaymentOption(
                               icon: Icons.phone_android_rounded,
                               label: 'Mobile Money',
                               subtitle: 'Wave, Orange, MTN',
-                              selected: paymentType == 'MOBILE_MONEY',
+                              selected: paymentType == 'MOBILE_MONEY' || cashDisabled,
                               onTap: () => onPaymentTypeChanged('MOBILE_MONEY'),
                             ),
                           ),
                         ],
                       ),
+                      if (cashDisabled) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Option especes temporairement desactivee : reglement 100 % Mobile Money requis sur ce compte.',
+                          style: TextStyle(fontSize: 11.5, color: pal.danger, fontWeight: FontWeight.w600),
+                        ),
+                      ],
                       if (paymentType == 'MOBILE_MONEY') ...[
                         const SizedBox(height: 12),
                         Wrap(
@@ -2756,6 +2817,10 @@ class _StepDisponibilite extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 14),
+                if (lot2bExtraPanel != null) ...[
+                  lot2bExtraPanel!,
+                  const SizedBox(height: 14),
+                ],
 
                 // ── BABIFIX SOS 24/7 (uniquement pour categories eligibles) ──
                 if (sosPreview?['eligible'] == true) ...[

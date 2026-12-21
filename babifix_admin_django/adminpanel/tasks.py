@@ -66,13 +66,18 @@ def auto_confirm_interventions():
     client silencieux) après SLA_CONFIRM_HEURES (48h).
     """
     from django.db.models import Q
-    from adminpanel.models import Reservation
+    from adminpanel.models import Dispute, Reservation
 
     cutoff = timezone.now() - timezone.timedelta(hours=SLA_CONFIRM_HEURES)
-    qs = Reservation.objects.filter(
-        Q(prestation_terminee_at__lt=cutoff)
-        | Q(prestation_terminee_at__isnull=True, created_at__lt=cutoff),
-        statut="En attente client",
+    qs = (
+        Reservation.objects.filter(
+            Q(prestation_terminee_at__lt=cutoff)
+            | Q(prestation_terminee_at__isnull=True, created_at__lt=cutoff),
+            statut="En attente client",
+            dispute_ouverte=False,
+        )
+        .exclude(disputes__decision=Dispute.Decision.OPEN)
+        .distinct()
     )
     count = 0
     for resa in qs:
@@ -86,6 +91,12 @@ def auto_confirm_interventions():
                 "client_confirme_prestation_at",
                 "prestation_terminee_at",
             ])
+            if getattr(resa, "pro_site_id", None) and not getattr(resa, "b2b_prepaid_debited", False):
+                try:
+                    from adminpanel.services.b2b_service import B2BService
+                    B2BService.settle_intervention_at_closing(resa)
+                except Exception as exc_b2b:
+                    logger.warning("auto_confirm b2b settle %s: %s", resa.reference, exc_b2b)
             # Libération des fonds escrow vers le wallet prestataire (idempotent)
             try:
                 from adminpanel.services.escrow_service import EscrowService
@@ -109,12 +120,13 @@ def auto_confirm_interventions():
 
 @shared_task(name="adminpanel.tasks.expire_premium_subscriptions")
 def expire_premium_subscriptions():
-    """Désactive les abonnements premium expirés (toutes les heures à H:15)."""
+    """Applique la periode de grace 48h, bascule Standard et envoie les rappels J-3 Push+SMS."""
     try:
         from adminpanel.services.provider_subscription_service import ProviderSubscriptionService
+        j3_cnt = ProviderSubscriptionService.send_j3_renewal_reminders()
         count = ProviderSubscriptionService.check_and_update_expired()
-        logger.info("expire_premium_subscriptions: %d abonnement(s) désactivé(s)", count)
-        return {"expired": count}
+        logger.info("expire_premium_subscriptions: %d expire(s), %d rappel(s) J-3", count, j3_cnt)
+        return {"expired": count, "j3_reminded": j3_cnt}
     except Exception as exc:
         logger.error("expire_premium_subscriptions erreur: %s", exc)
         return {"error": str(exc)}
@@ -205,9 +217,12 @@ def check_h45_h30_ghost_protocol():
     notified_count = 0
     reassigned_count = 0
 
+    from django.db.models import Q
+
     candidates = (
         Reservation.objects.filter(
-            statut__in=[Reservation.Status.CONFIRMED, "Confirmee", "Confirmée"],
+            Q(statut__in=[Reservation.Status.CONFIRMED, "Confirmee", "Confirmée"])
+            | Q(statut=Reservation.Status.DEVIS_ACCEPTE, acompte_valide=True),
             assigned_provider__isnull=False,
             intervention_started_at__isnull=True,
             scheduled_date__isnull=False,
@@ -248,6 +263,7 @@ def check_h45_h30_ghost_protocol():
                     statut=Provider.Status.VALID,
                     is_deleted=False,
                     disponible=True,
+                    is_task_force_b2b=bool(getattr(resa, "pro_site_id", None)),
                 ).exclude(pk=ghost_prov.pk if ghost_prov else 0)
                 if ghost_prov and ghost_prov.category_id:
                     qs_b = qs_b.filter(category_id=ghost_prov.category_id)
@@ -316,8 +332,10 @@ def check_h45_h30_ghost_protocol():
             reassigned_count += 1
             continue
 
-        # 2. H-45 min -> envoyer push exigeant confirmation de mise en route
+        # 2. H-45 min -> envoyer push + fallback SMS/WhatsApp exigeant confirmation de mise en route
         if not resa.en_route_notified_at:
+            from adminpanel.push_dispatch import send_sms_whatsapp_fallback
+
             resa.en_route_notified_at = now
             resa.save(update_fields=["en_route_notified_at"])
             if resa.assigned_provider and resa.assigned_provider.user_id:
@@ -334,6 +352,143 @@ def check_h45_h30_ghost_protocol():
                     "Appuyez sur Je suis en route pour conserver votre mission.",
                     {"type": "reservation.h45_en_route", "reference": resa.reference},
                 )
+                fb_res = send_sms_whatsapp_fallback(
+                    resa.assigned_provider.user_id,
+                    f"H-45 URGENT ({resa.reference}) : Confirmez votre depart dans BABIFIX Pro sous 15 min pour eviter la reassignation.",
+                )
+                if fb_res.get("ok"):
+                    resa.h45_sms_fallback_sent_at = now
+                    resa.save(update_fields=["h45_sms_fallback_sent_at"])
             notified_count += 1
 
     return {"notified_h45": notified_count, "reassigned_h30": reassigned_count}
+
+
+@shared_task(name="adminpanel.tasks.check_unacked_push_fallback")
+def check_unacked_push_fallback():
+    """Declenche un repli SMS/WhatsApp si un Push critique reste non acquitte apres 2 minutes."""
+    from datetime import timedelta
+    from adminpanel.models import Reservation
+    from adminpanel.push_dispatch import send_sms_whatsapp_fallback
+
+    now = timezone.now()
+    cutoff = now - timedelta(minutes=2)
+    sent_dispatch = 0
+    sent_h45 = 0
+
+    # 1. Notification attribution non acquittee sous 2 minutes
+    dispatch_qs = Reservation.objects.filter(
+        push_dispatch_sent_at__isnull=False,
+        push_dispatch_sent_at__lte=cutoff,
+        push_acked_at__isnull=True,
+        push_fallback_sent_at__isnull=True,
+        statut__in=[
+            Reservation.Status.DEMANDE_ENVOYEE,
+            Reservation.Status.DEVIS_EN_COURS,
+            Reservation.Status.DEVIS_ACCEPTE,
+        ],
+        assigned_provider__isnull=False,
+    ).select_related("assigned_provider")
+
+    for resa in dispatch_qs:
+        uid = resa.assigned_provider.user_id if resa.assigned_provider else resa.prestataire_user_id
+        res_fb = send_sms_whatsapp_fallback(
+            uid,
+            f"Nouvelle mission {resa.reference} en attente de reponse. Ouvrez BABIFIX Pro.",
+        )
+        resa.push_fallback_sent_at = now
+        resa.save(update_fields=["push_fallback_sent_at"])
+        if res_fb.get("ok"):
+            sent_dispatch += 1
+
+    # 2. Alerte H-45 toujours sans confirmation sous 2 minutes (filet complementaire)
+    h45_qs = Reservation.objects.filter(
+        en_route_notified_at__isnull=False,
+        en_route_notified_at__lte=cutoff,
+        en_route_confirmed_at__isnull=True,
+        h45_sms_fallback_sent_at__isnull=True,
+        intervention_started_at__isnull=True,
+        assigned_provider__isnull=False,
+    ).select_related("assigned_provider")
+
+    for resa in h45_qs:
+        uid = resa.assigned_provider.user_id if resa.assigned_provider else resa.prestataire_user_id
+        res_fb = send_sms_whatsapp_fallback(
+            uid,
+            f"Rappel H-45 ({resa.reference}) : confirmez votre mise en route dans BABIFIX Pro.",
+        )
+        resa.h45_sms_fallback_sent_at = now
+        resa.save(update_fields=["h45_sms_fallback_sent_at"])
+        if res_fb.get("ok"):
+            sent_h45 += 1
+
+    return {"dispatch_fallback": sent_dispatch, "h45_fallback": sent_h45}
+
+
+@shared_task(name="adminpanel.tasks.weekly_task_force_payouts")
+def weekly_task_force_payouts():
+    """Option B Task Force B2B : virement groupe automatique tous les vendredis a 16h00."""
+    from adminpanel.services.wallet_service import WalletService
+
+    res = WalletService.run_weekly_task_force_payout(force=False)
+    logger.info("weekly_task_force_payouts: %s", res)
+    return res
+
+
+@shared_task(name="adminpanel.tasks.check_warranty_claim_deadlines")
+def check_warranty_claim_deadlines():
+    """Lot 2A : reassignee automatiquement les demandes SAV > 4h via Fonds de garantie."""
+    from adminpanel.services.lot2a_terrain_service import WarrantyClaimService
+
+    reassigned = WarrantyClaimService.expire_overdue_warranty_claims()
+    logger.info("check_warranty_claim_deadlines: reassigned=%s", reassigned)
+    return {"reassigned": reassigned}
+
+
+@shared_task(name="adminpanel.tasks.release_expired_diagnostic_fees_and_options")
+def release_expired_diagnostic_fees_and_options():
+    """Lot 2A : libere les forfaits diagnostic > 24h et expire les options devis > 2h."""
+    from adminpanel.services.calendar_service import CalendarService
+    from adminpanel.services.lot2a_terrain_service import DiagnosticForfeitService
+
+    expired_opts = CalendarService.release_expired_options()
+    forfeited_diag = DiagnosticForfeitService.process_expired_diagnostic_offers()
+    logger.info(
+        "release_expired_diagnostic_fees_and_options: options=%s diag=%s",
+        expired_opts,
+        forfeited_diag,
+    )
+    return {"expired_options": expired_opts, "forfeited_diagnostic": forfeited_diag}
+
+
+@shared_task(name="adminpanel.tasks.advance_favorite_and_waves")
+def advance_favorite_and_waves():
+    """Lot 2B : fait expirer les fenetres Favori (15 min) et bascule les vagues B2C."""
+    from adminpanel.services.lot2b_smart_diaspora_service import SmartDispatchService
+
+    res = SmartDispatchService.advance_favorite_and_waves()
+    logger.info("advance_favorite_and_waves: %s", res)
+    return res
+
+
+@shared_task(name="adminpanel.tasks.nightly_reconcile_and_health_reminders")
+def nightly_reconcile_and_health_reminders():
+    """Lot 2B (02h00) : reconciliation Grand Livre + rappels preventifs Carnet de Sante."""
+    from adminpanel.services.lot2b_ledger_rbac_service import LedgerService
+    from adminpanel.services.lot2b_smart_diaspora_service import PropertyHealthService
+
+    rec = LedgerService.reconcile_daily_finances()
+    reminded = PropertyHealthService.send_due_preventive_reminders()
+    logger.info("nightly_reconcile_and_health_reminders: rec=%s reminded=%s", rec, reminded)
+    return {"reconcile": rec, "reminders_sent": reminded}
+
+
+@shared_task(name="adminpanel.tasks.weekly_leakage_audit")
+def weekly_leakage_audit():
+    """Lot 2B (Vendredi 16h00) : audit hebdomadaire anti-contournement (LeakageDetector)."""
+    from adminpanel.services.lot2b_ledger_rbac_service import LeakageDetectorService
+
+    reports = LeakageDetectorService.run_weekly_audit()
+    flagged = sum(1 for r in reports if r.flagged)
+    logger.info("weekly_leakage_audit: audited=%s flagged=%s", len(reports), flagged)
+    return {"audited": len(reports), "flagged": flagged}

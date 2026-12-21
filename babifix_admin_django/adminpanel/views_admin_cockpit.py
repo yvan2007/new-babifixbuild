@@ -30,8 +30,10 @@ from .models import (
     Category,
     Devis,
     DeviceToken,
+    DigitalContract,
     Dispute,
     MetierPropose,
+    MissionSquadMember,
     Notification,
     Payment,
     PlatformConfig,
@@ -40,6 +42,7 @@ from .models import (
     ProInvoice,
     ProSite,
     Provider,
+    ProviderAssistant,
     Rating,
     Reservation,
     ReservationStatusHistory,
@@ -194,6 +197,22 @@ def compute_cockpit_extras(section: str, request) -> dict:
             "wallet_silver_fcfa": wallet_silver,
             "wallet_gold_fcfa": wallet_gold,
         }
+        if section == "finances":
+            from .models import FinancialReconciliationLog, LedgerEntry, PendingFinancialApproval
+            from .services.lot2b_monetisation_service import monthly_hardware_reconciliation
+
+            cfg_l2b = PlatformConfig.get_solo()
+            now_d = timezone.localdate()
+            ctx["lot2b_payouts_frozen"] = bool(getattr(cfg_l2b, "payouts_frozen", False))
+            ctx["lot2b_payouts_frozen_reason"] = getattr(cfg_l2b, "payouts_frozen_reason", "")
+            ctx["lot2b_reconciliations"] = list(FinancialReconciliationLog.objects.all()[:10])
+            ctx["lot2b_approvals"] = list(
+                PendingFinancialApproval.objects.select_related("proposed_by", "approved_by").all()[:15]
+            )
+            ctx["lot2b_ledger_entries"] = list(
+                LedgerEntry.objects.select_related("reservation").all()[:20]
+            )
+            ctx["lot2b_hw_reconciliation"] = monthly_hardware_reconciliation(now_d.year, now_d.month)
 
     if section in ("categories", "catalogue"):
         from .models import CategoryCommission
@@ -342,6 +361,15 @@ def compute_cockpit_extras(section: str, request) -> dict:
             ClientRating.objects.select_related("reservation", "prestataire_user", "client_user")
             .order_by("-created_at")[:20]
         )
+        ctx["pending_assistants"] = (
+            ProviderAssistant.objects.select_related("provider")
+            .filter(is_active=True)
+            .order_by("status", "-created_at")[:30]
+        )
+        ctx["digital_contracts"] = (
+            DigitalContract.objects.select_related("provider", "pro_account", "user")
+            .order_by("-created_at")[:30]
+        )
         ctx["ecosystem_stats"] = {
             "metiers_pending": sum(1 for m in metiers if m.statut == "en_attente"),
             "metiers_threshold_reached": sum(
@@ -352,6 +380,15 @@ def compute_cockpit_extras(section: str, request) -> dict:
             "reviews_with_voice": Rating.objects.exclude(voice_note_url="").count(),
             "avg_rating": round(float(Rating.objects.aggregate(a=Avg("note"))["a"] or 0), 2),
         }
+        from .models import AffiliatePartner, LeakageRiskReport, SOSPanicAlert
+
+        ctx["lot2b_sos_alerts"] = list(
+            SOSPanicAlert.objects.select_related("reservation", "triggered_by_user").all()[:15]
+        )
+        ctx["lot2b_leakage_reports"] = list(
+            LeakageRiskReport.objects.select_related("provider").filter(flagged=True)[:15]
+        )
+        ctx["lot2b_affiliates"] = list(AffiliatePartner.objects.filter(is_active=True)[:20])
 
     if section == "kpis":
         from .views_finance import _compute_business_kpis
@@ -732,6 +769,75 @@ def handle_cockpit_post_action(request, action: str, settings_obj: SystemSetting
             messages.error(request, "Impossible d'affecter : reservation ou prestataire introuvable.")
         return True, "reservations"
 
+    if action in ("assistant_approve", "assistant_reject"):
+        from .services.team_squad_service import admin_review_assistant
+
+        pk = (request.POST.get("pk") or "").strip()
+        ast = ProviderAssistant.objects.select_related("provider").filter(pk=int(pk)).first() if pk.isdigit() else None
+        if ast:
+            approve = action == "assistant_approve"
+            res_ast = admin_review_assistant(
+                ast,
+                admin_user=request.user,
+                approve=approve,
+                reason=(request.POST.get("reason") or "Rejete par l'administration").strip(),
+            )
+            if res_ast.get("ok"):
+                messages.success(
+                    request,
+                    f"Assistant {ast.full_name} {'approuve' if approve else 'rejete'}.",
+                )
+            else:
+                messages.error(request, res_ast.get("detail") or res_ast.get("error") or "Action refusee.")
+        return True, "ecosysteme"
+
+    if action == "weekly_payout_run":
+        from .services.wallet_service import WalletService
+
+        out = WalletService.run_weekly_task_force_payout(force=True)
+        messages.success(
+            request,
+            f"Virement groupe Task Force B2B execute : {out.get('processed_count', 0)} versement(s), {out.get('skipped_count', 0)} ignore(s).",
+        )
+        return True, "payouts"
+
+    if action == "lot2b_reconcile_now":
+        from .services.lot2b_ledger_rbac_service import LedgerService
+
+        rec = LedgerService.reconcile_daily_finances()
+        messages.success(
+            request,
+            f"Reconciliation executee : ecart={int(rec['discrepancy_fcfa'])} FCFA (Gel={rec['payouts_frozen']}).",
+        )
+        return True, "finances"
+
+    if action == "lot2b_decide_approval":
+        from .models import PendingFinancialApproval
+        from .services.lot2b_ledger_rbac_service import RbacService
+
+        aid = (request.POST.get("approval_id") or "").strip()
+        dec = (request.POST.get("decision") or "reject").strip().lower()
+        ap = PendingFinancialApproval.objects.filter(pk=int(aid)).first() if aid.isdigit() else None
+        if ap:
+            res_ap = RbacService.decide_approval(approval=ap, decider_user=request.user, decision=dec)
+            if res_ap.get("ok"):
+                messages.success(request, f"Approbation 4 yeux #{ap.id} : {res_ap['status']}.")
+            else:
+                messages.error(request, f"Refus 4 yeux : {res_ap.get('error')}")
+        return True, "finances"
+
+    if action == "lot2b_sos_resolve":
+        from .models import SOSPanicAlert
+
+        sid = (request.POST.get("sos_id") or "").strip()
+        alert = SOSPanicAlert.objects.filter(pk=int(sid)).first() if sid.isdigit() else None
+        if alert:
+            alert.status = SOSPanicAlert.Status.RESOLVED
+            alert.resolved_by = request.user
+            alert.save(update_fields=["status", "resolved_by"])
+            messages.success(request, f"Alerte SOS #{alert.id} cloturee.")
+        return True, "ecosysteme"
+
     return False, ""
 
 
@@ -930,6 +1036,8 @@ def api_admin_reservation_transcription(request, reference):
                 }
             )
 
+    from .views_v2 import _serialize_hardware_pickup
+
     return JsonResponse(
         {
             "reservation": {
@@ -973,6 +1081,7 @@ def api_admin_reservation_transcription(request, reference):
             "payments": payments,
             "calls": calls,
             "dispute": dispute_data,
+            "hardware_pickup": _serialize_hardware_pickup(res),
             "smart_matches": matches,
         }
     )
@@ -1156,9 +1265,19 @@ def api_admin_b2b_task_force_toggle(request):
     if enable and prov.statut != Provider.Status.VALID:
         return JsonResponse({"error": "provider_not_validated"}, status=400)
     prov.is_task_force_b2b = enable
+    avenant_data = None
     if enable:
-        prov.task_force_convention_ref = str(body.get("convention_ref") or f"CONV-TF-{prov.pk:04d}").strip()[:80]
-        prov.task_force_convention_signed_at = timezone.now()
+        from .models import DigitalContract
+        from .services.digital_contract_service import ensure_contract, serialize_contract
+
+        avenant = ensure_contract(
+            DigitalContract.ContractType.B2B_TASK_FORCE,
+            provider=prov,
+            notify=True,
+        )
+        prov.task_force_convention_ref = str(body.get("convention_ref") or avenant.reference or f"CONV-TF-{prov.pk:04d}").strip()[:80]
+        prov.task_force_convention_signed_at = prov.task_force_convention_signed_at or (timezone.now() if body.get("mark_signed_immediately") else None)
+        avenant_data = serialize_contract(avenant, request=request)
     prov.save(update_fields=[
         "is_task_force_b2b",
         "task_force_convention_ref",
@@ -1169,6 +1288,7 @@ def api_admin_b2b_task_force_toggle(request):
         "provider_id": prov.pk,
         "is_task_force_b2b": prov.is_task_force_b2b,
         "task_force_convention_ref": prov.task_force_convention_ref,
+        "avenant_contract": avenant_data,
     })
 
 

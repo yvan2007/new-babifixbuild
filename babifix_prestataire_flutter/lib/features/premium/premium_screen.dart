@@ -30,6 +30,8 @@ class _PremiumScreenState extends State<PremiumScreen> {
   bool _isPremium = false;
   String _currentTier = 'standard';
   int _daysRemaining = 0;
+  bool _inGracePeriod = false;
+  String? _graceUntil;
   double _commissionEffective = 18;
   bool _trialAvailable = true;
   bool _isAnnual = false; // toggle Mensuel ↔ Annuel
@@ -68,6 +70,8 @@ class _PremiumScreenState extends State<PremiumScreen> {
           _isPremium = d['is_premium'] ?? false;
           _currentTier = d['tier'] ?? 'standard';
           _daysRemaining = d['days_remaining'] ?? 0;
+          _inGracePeriod = d['in_grace_period'] == true;
+          _graceUntil = d['grace_until']?.toString();
           _commissionEffective = (d['commission_effective'] ?? 18).toDouble();
           _trialAvailable = d['trial_available'] ?? true;
           _isAnnual = d['is_annual'] ?? false;
@@ -574,9 +578,22 @@ class _PremiumScreenState extends State<PremiumScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$_daysRemaining jours restants',
-                      style: const TextStyle(color: Colors.white70, fontSize: 13),
+                      _inGracePeriod
+                          ? 'Periode de grace 48h active (renouvelez vite)'
+                          : '$_daysRemaining jours restants',
+                      style: TextStyle(
+                        color: _inGracePeriod ? const Color(0xFFFDE68A) : Colors.white70,
+                        fontSize: 13,
+                        fontWeight: _inGracePeriod ? FontWeight.w700 : FontWeight.w400,
+                      ),
                     ),
+                    if (_inGracePeriod && _graceUntil != null && _graceUntil!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Avantages maintenus jusqu\'au ${_graceUntil!.substring(0, _graceUntil!.length.clamp(0, 10))}',
+                        style: const TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5),
+                      ),
+                    ],
                     const SizedBox(height: 2),
                     Text(
                       'Commission : ${_commissionEffective.toStringAsFixed(0)}%',

@@ -32,6 +32,7 @@ import 'shared/offline_cache.dart';
 import 'services/notification_overlay.dart';
 import 'services/notification_sound_service.dart';
 import 'services/zego_call_service.dart';
+import 'services/client_offline_queue.dart';
 import 'shared/widgets/auth_required_dialog.dart';
 import 'shared/widgets/babifix_client_shield_card.dart';
 import 'shared/widgets/babifix_provider_cards.dart';
@@ -73,7 +74,9 @@ import 'splash_screen.dart';
 import 'shared/widgets/babifix_snackbar.dart';
 import 'shared/widgets/app_version_gate.dart';
 import 'shared/widgets/error_reporter.dart';
+import 'shared/services/haptics_service.dart';
 import 'shared/widgets/babifix_button.dart';
+import 'shared/widgets/babifix_motion.dart';
 import 'shared/widgets/babifix_skeleton.dart';
 import 'shared/widgets/babifix_page_route.dart';
 
@@ -219,7 +222,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
     };
     final newSeen = p.getBool(_kOnboardingKey) ?? false;
     final elapsed = DateTime.now().difference(started);
-    const minSplash = Duration(milliseconds: 1800);
+    const minSplash = Duration(milliseconds: 350);
     if (elapsed < minSplash) {
       await Future.delayed(minSplash - elapsed);
     }
@@ -356,6 +359,7 @@ class _BabifixClientAppState extends State<BabifixClientApp> {
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
       title: 'BABIFIX',
+      scrollBehavior: const BabifixScrollBehavior(),
       theme: _themeForMode(paletteMode),
       routerConfig: _router!,
     );
@@ -462,6 +466,7 @@ class _ClientHomePageState extends State<ClientHomePage>
 
   @override
   void dispose() {
+    ClientOfflineQueue.instance.disposeObserver();
     WidgetsBinding.instance.removeObserver(this);
     BabifixRemoteConfig.instance.config.removeListener(_onRemoteConfigChanged);
     _recentProvidersCarouselController.dispose();
@@ -481,6 +486,7 @@ class _ClientHomePageState extends State<ClientHomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(ClientOfflineQueue.instance.init());
     _recentProvidersCarouselController = PageController(viewportFraction: 0.88);
     _restoreClientNotifsThenInit();
     // Chargement immediat des categories (sans authentification)
@@ -5069,7 +5075,7 @@ class _ClientHomePageState extends State<ClientHomePage>
                   Expanded(
                     child: BabifixButton(
                       label: 'Réserver',
-                      height: 38,
+                      height: 44,
                       onPressed: item.disponible
                           ? () {
                               if (_blockNewReservationIfMaintenance()) return;
@@ -7976,6 +7982,19 @@ class _ClientHomePageState extends State<ClientHomePage>
               arrivalQrVerified: jsonBool(item['arrival_qr_verified']),
               garantieActive: jsonBool(item['garantie_active']),
               expectedCashFcfa: jsonDoubleNullable(item['expected_cash_fcfa']) ?? 0,
+              missionStatus: '${item['mission_status'] ?? ''}'.trim(),
+              clotureCountdownEndAt: DateTime.tryParse(
+                      '${item['cloture_countdown_end_at'] ?? ''}')
+                  ?.toLocal(),
+              hardwarePickupRef: (item['hardware_pickup'] is Map)
+                  ? '${item['hardware_pickup']['bon_commande_ref'] ?? ''}'
+                  : '',
+              hardwarePickupCode: (item['hardware_pickup'] is Map)
+                  ? '${item['hardware_pickup']['pickup_code'] ?? ''}'
+                  : '',
+              hardwarePartnerName: (item['hardware_pickup'] is Map)
+                  ? '${item['hardware_pickup']['partner_name'] ?? ''}'
+                  : '',
             ),
           )
           .toList();
@@ -8547,6 +8566,20 @@ class _ClientHomePageState extends State<ClientHomePage>
         return false;
       }
     } catch (_) {
+      if (amountFcfa != null && amountFcfa > 0) {
+        await ClientOfflineQueue.instance.enqueueCashDeclare(
+          reference: r.reference,
+          amountFcfa: amountFcfa,
+        );
+        if (mounted) {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.info,
+            message: 'Hors connexion : remise d\'especes ($amountFcfa FCFA) mise en file d\'attente.',
+          );
+        }
+        return true;
+      }
       if (mounted) {
         showBabifixToast(
           context,
@@ -8643,6 +8676,7 @@ class _ClientHomePageState extends State<ClientHomePage>
   void _openVerifyArrivalQrSheet(ClientReservation r) {
     final codeCtl = TextEditingController();
     bool busy = false;
+    bool patronPresent = true;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -8688,6 +8722,21 @@ class _ClientHomePageState extends State<ClientHomePage>
                   isDense: true,
                 ),
               ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Le patron / Chef d\'équipe est présent physiquement',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Décochez si un apprenti se présente seul sans son chef.',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                value: patronPresent,
+                onChanged: (v) => setS(() => patronPresent = v),
+              ),
               const SizedBox(height: 14),
               FilledButton.icon(
                 onPressed: busy
@@ -8699,7 +8748,10 @@ class _ClientHomePageState extends State<ClientHomePage>
                         try {
                           final res = await BabifixUserStore.authPost(
                             '/api/client/reservations/${Uri.encodeComponent(r.reference)}/verify-arrival-qr/',
-                            body: jsonEncode({'code': code}),
+                            body: jsonEncode({
+                              'code': code,
+                              'patron_present': patronPresent,
+                            }),
                           );
                           if (!ctx.mounted) return;
                           Navigator.pop(ctx);
@@ -8714,7 +8766,17 @@ class _ClientHomePageState extends State<ClientHomePage>
                           );
                           await _loadRemoteData();
                         } catch (_) {
-                          if (ctx.mounted) setS(() => busy = false);
+                          await ClientOfflineQueue.instance.enqueueArrivalQr(
+                            reference: r.reference,
+                            qrCode: code,
+                          );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          showBabifixToast(
+                            context,
+                            type: BabifixToastType.info,
+                            message: 'Hors connexion : scan QR enregistre localement pour synchronisation.',
+                          );
                         }
                       },
                 icon: const Icon(Icons.verified_user_rounded),
@@ -10856,8 +10918,10 @@ class _ClientHomePageState extends State<ClientHomePage>
     final activeIndicator = _isLight
         ? BabifixDesign.ciOrange
         : BabifixDesign.cyan;
+    final reduceNav = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return GestureDetector(
         onTap: () {
+          HapticsService.selection();
           setState(() => navIndex = index);
           if (index == 3 && authToken != null && authToken!.isNotEmpty) {
             _loadClientHomeData();
@@ -10866,8 +10930,8 @@ class _ClientHomePageState extends State<ClientHomePage>
         },
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
+          duration: reduceNav ? Duration.zero : BabifixDesign.durationTap,
+          curve: BabifixDesign.curveOut,
           padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
@@ -10877,7 +10941,7 @@ class _ClientHomePageState extends State<ClientHomePage>
             mainAxisSize: MainAxisSize.min,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: reduceNav ? Duration.zero : BabifixDesign.durationTap,
                 width: selected ? 18 : 0,
                 height: 3,
                 margin: const EdgeInsets.only(bottom: 4),
@@ -10889,14 +10953,18 @@ class _ClientHomePageState extends State<ClientHomePage>
               Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  Icon(
-                    icon,
-                    size: 21,
-                    color: selected
-                        ? (_isLight
-                              ? BabifixDesign.navy
-                              : BabifixDesign.cyan)
-                        : iconOff,
+                  BabifixBlurMorph(
+                    duration: BabifixDesign.durationTap,
+                    child: Icon(
+                      icon,
+                      key: ValueKey('cli-nav-$index-$selected'),
+                      size: 21,
+                      color: selected
+                          ? (_isLight
+                                ? BabifixDesign.navy
+                                : BabifixDesign.cyan)
+                          : iconOff,
+                    ),
                   ),
                   if (badgeCount > 0)
                     Positioned(

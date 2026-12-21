@@ -10,7 +10,7 @@ class _AdaptiveCupertinoRoute<T> extends CupertinoPageRoute<T> {
   _AdaptiveCupertinoRoute({required super.builder});
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 280);
+  Duration get transitionDuration => const Duration(milliseconds: 260);
 
   @override
   Widget buildTransitions(

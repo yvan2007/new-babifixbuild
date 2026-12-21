@@ -84,7 +84,13 @@
 
     titleEl.textContent = "Transcription " + reference;
     subEl.textContent = "Chargement du dossier complet et analyse algorithmique...";
-    body.innerHTML = '<div class="bx-drawer-section"><p>Chargement en cours...</p></div>';
+    body.innerHTML =
+      '<div class="bx-drawer-section" aria-busy="true">' +
+        '<div class="bx-skeleton" style="height:18px;width:48%;margin-bottom:12px;"></div>' +
+        '<div class="bx-skeleton" style="height:14px;width:100%;margin-bottom:8px;"></div>' +
+        '<div class="bx-skeleton" style="height:14px;width:82%;margin-bottom:16px;"></div>' +
+        '<div class="bx-skeleton" style="height:74px;width:100%;border-radius:12px;"></div>' +
+      '</div>';
     backdrop.classList.add("open");
     drawer.classList.add("open");
     drawer.setAttribute("aria-hidden", "false");
@@ -288,7 +294,10 @@
     body.innerHTML = html.join("");
   }
 
-  window.smartAssignFromDrawer = async function (reference, providerId) {
+  window.smartAssignFromDrawer = async function (reference, providerId, triggerBtn) {
+    if (triggerBtn && window.BabifixAdminUI) {
+      window.BabifixAdminUI.setButtonState(triggerBtn, "loading", "Affectation...");
+    }
     try {
       var resp = await fetch("/api/admin/reservations/" + encodeURIComponent(reference) + "/assign/", {
         method: "POST",
@@ -300,15 +309,21 @@
       });
       var out = await resp.json();
       if (!resp.ok || !out.ok) {
-        alert(out.message || "Erreur lors de l'affectation.");
+        var errMsg = out.message || "Erreur lors de l'affectation.";
+        if (triggerBtn && window.BabifixAdminUI) window.BabifixAdminUI.setButtonState(triggerBtn, "error", "Échec");
+        if (window.showBabifixToast) window.showBabifixToast("error", "Affectation impossible", errMsg);
         return;
       }
-      if (window.showBabifixToast) {
-        window.showBabifixToast("success", "Affectation Smart Matching", "Reservation " + reference + " affectee a " + out.assigned_provider.nom);
+      if (triggerBtn && window.BabifixAdminUI) {
+        window.BabifixAdminUI.setButtonState(triggerBtn, "success", "Affecté !");
       }
-      window.openResaTranscription(reference);
+      if (window.showBabifixToast) {
+        window.showBabifixToast("success", "Affectation Smart Matching", "Réservation " + reference + " affectée à " + out.assigned_provider.nom);
+      }
+      setTimeout(function () { window.openResaTranscription(reference); }, 280);
     } catch (e) {
-      alert("Erreur reseau lors de l'affectation.");
+      if (triggerBtn && window.BabifixAdminUI) window.BabifixAdminUI.setButtonState(triggerBtn, "error", "Erreur réseau");
+      if (window.showBabifixToast) window.showBabifixToast("error", "Erreur réseau", "Erreur réseau lors de l'affectation.");
     }
   };
 
@@ -600,16 +615,20 @@
 
     var syncBtn = document.getElementById("bx-sync-toggle");
     if (syncBtn) {
-      function refreshToggleUI() {
+      function refreshToggleUI(animate) {
         var paused = localStorage.getItem("babifix-ws-paused") === "1";
         syncBtn.classList.toggle("is-paused", paused);
+        if (animate) {
+          syncBtn.classList.add("is-morphing");
+          setTimeout(function () { syncBtn.classList.remove("is-morphing"); }, 170);
+        }
         syncBtn.textContent = paused ? "Sync en pause" : "Auto-sync actif";
       }
-      refreshToggleUI();
+      refreshToggleUI(false);
       syncBtn.addEventListener("click", function () {
         var paused = localStorage.getItem("babifix-ws-paused") === "1";
         localStorage.setItem("babifix-ws-paused", paused ? "0" : "1");
-        refreshToggleUI();
+        refreshToggleUI(true);
       });
     }
 
@@ -624,7 +643,7 @@
       var ref = btn.getAttribute("data-ref") || "";
       var pid = parseInt(btn.getAttribute("data-pid") || "0", 10);
       if (ref && pid && typeof window.smartAssignFromDrawer === "function") {
-        window.smartAssignFromDrawer(ref, pid);
+        window.smartAssignFromDrawer(ref, pid, btn);
       }
     });
   });
@@ -633,6 +652,10 @@
     hoistAdminModals();
     animateKpiCounters();
     initWalletTilt();
+    if (window.BabifixAdminUI) {
+      window.BabifixAdminUI.hideSkeleton();
+      window.BabifixAdminUI.wireForms();
+    }
     if (typeof window.updateParamSimulator === "function") {
       window.updateParamSimulator();
     }

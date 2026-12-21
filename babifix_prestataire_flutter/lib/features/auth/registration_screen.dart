@@ -24,7 +24,7 @@ import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 import '../../shared/widgets/smart_address_picker.dart';
-import 'email_verification_screen.dart';
+import '../../shared/widgets/phone_otp_screen.dart';
 
 // =============================================================================
 // Wizard d'inscription prestataire — 3 étapes
@@ -93,6 +93,8 @@ class _RegistrationScreenState extends State<RegistrationScreen>
   bool _passVisible = false;
   bool _pass2Visible = false;
   String _phoneE164 = '';
+  String _phoneVerificationProof = '';
+  String _existingPhoneAccessToken = '';
 
   // ── Controllers étape 1 ───────────────────────────────────────────────────
   final _villeCtrl = TextEditingController();
@@ -621,6 +623,33 @@ class _RegistrationScreenState extends State<RegistrationScreen>
       _snack('Veuillez accepter les Conditions d\'utilisation et la Politique de confidentialite pour continuer.');
       return;
     }
+    if (!widget.credentialLock &&
+        _phoneVerificationProof.isEmpty &&
+        _existingPhoneAccessToken.isEmpty) {
+      final phoneRes = await Navigator.of(context).push<PhoneOtpResult>(
+        MaterialPageRoute(
+          builder: (_) => PhoneOtpScreen(
+            appRole: 'prestataire',
+            mode: 'auto',
+            initialPhone: _phoneE164,
+            title: 'Verification telephone artisan',
+            subtitle: 'Validation rapide par WhatsApp ou SMS (aucun Email OTP requis).',
+          ),
+        ),
+      );
+      if (!mounted || phoneRes == null) return;
+      _phoneE164 = phoneRes.phoneE164;
+      if (phoneRes.existingAccount &&
+          phoneRes.accessToken != null &&
+          phoneRes.accessToken!.isNotEmpty) {
+        _existingPhoneAccessToken = phoneRes.accessToken!;
+        if (phoneRes.refreshToken != null && phoneRes.refreshToken!.isNotEmpty) {
+          await writeStoredRefreshToken(phoneRes.refreshToken);
+        }
+      } else {
+        _phoneVerificationProof = phoneRes.phoneVerificationProof ?? '';
+      }
+    }
     setState(() => _submitting = true);
     final result = await _submitRegistration();
     if (!mounted) return;
@@ -638,23 +667,9 @@ class _RegistrationScreenState extends State<RegistrationScreen>
         widget.onSubmit();
         return;
       }
-      final registeredEmail = _emailCtrl.text.trim();
-      if (registeredEmail.isNotEmpty) {
-        // Redirection vers la saisie du code OTP 6 chiffres envoye par email
-        await Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => EmailVerificationScreen(
-              email: registeredEmail,
-              onContinue: () {
-                Navigator.of(context).pop();
-                widget.onSubmit();
-              },
-            ),
-          ),
-        );
-      } else {
-        widget.onSubmit();
-      }
+      // Contournement strict de l'Email OTP a l'inscription artisan :
+      // la validation du compte se fait par Telephone OTP + KYC Admin.
+      widget.onSubmit();
     } else {
       _snack(result.message);
     }
@@ -1084,13 +1099,13 @@ class _RegistrationScreenState extends State<RegistrationScreen>
               ),
               const SizedBox(height: 12),
               _DarkFormField(
-                label: 'Adresse e-mail',
+                label: 'Adresse e-mail (optionnelle)',
                 controller: _emailCtrl,
                 icon: Icons.email_outlined,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
                 validator: (v) {
-                  if (v == null || v.isEmpty) return 'Requis';
+                  if (v == null || v.trim().isEmpty) return null;
                   if (!v.contains('@')) return 'E-mail invalide';
                   return null;
                 },
@@ -2195,6 +2210,9 @@ class _RegistrationScreenState extends State<RegistrationScreen>
           if (t != null && t.isNotEmpty) return t;
           return null;
         }
+        if (_existingPhoneAccessToken.isNotEmpty) {
+          return _existingPhoneAccessToken;
+        }
         debugPrint(
           'BABIFIX REG: Calling /api/auth/register with username=$username, email=$email',
         );
@@ -2203,10 +2221,13 @@ class _RegistrationScreenState extends State<RegistrationScreen>
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
             'username': username,
-            'email': email,
+            if (email.isNotEmpty) 'email': email,
             'password': password,
             'role': 'prestataire',
             'phone_e164': phone,
+            if (_phoneVerificationProof.isNotEmpty)
+              'phone_verification_proof': _phoneVerificationProof,
+            'skip_email_otp': true,
             'country_code': 'CI',
           }),
         );

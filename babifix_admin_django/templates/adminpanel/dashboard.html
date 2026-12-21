@@ -12,11 +12,31 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'adminpanel/style.css' %}?v=20261124a">
-  <link rel="stylesheet" href="{% static 'adminpanel/admin-pro.css' %}?v=20261124a">
+  <link rel="stylesheet" href="{% static 'adminpanel/style.css' %}?v=20261219a">
+  <link rel="stylesheet" href="{% static 'adminpanel/admin-pro.css' %}?v=20261219a">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"></script>
-  <script defer src="{% static 'adminpanel/admin-pro.js' %}?v=20261124a"></script>
+  <script defer src="{% static 'adminpanel/admin-pro.js' %}?v=20261219a"></script>
+  <script type="speculationrules">
+  {
+    "prerender": [
+      {
+        "source": "list",
+        "urls": [
+          "/?section=dashboard",
+          "/?section=prestataires",
+          "/?section=reservations",
+          "/?section=kanban",
+          "/?section=litiges",
+          "/?section=paiements",
+          "/?section=finances",
+          "/?section=payouts"
+        ],
+        "eagerness": "moderate"
+      }
+    ]
+  }
+  </script>
   <script>
     (function(){
       try {
@@ -341,6 +361,11 @@
     {% endif %}
 
     <main class="content" id="section-content">
+    <div id="bx-htmx-skeleton" aria-hidden="true">
+      <div class="bx-skeleton" style="height:26px;width:36%;"></div>
+      <div class="bx-skeleton" style="height:96px;width:100%;"></div>
+      <div class="bx-skeleton" style="height:180px;width:100%;"></div>
+    </div>
     {% include 'adminpanel/partials/dashboard_section_content.html' %}
     </main>
   </div>
@@ -1319,11 +1344,14 @@
   </script>
 
   <script>
-    function recalculateKyc(providerId) {
+    function recalculateKyc(providerId, btnEl) {
       if (!confirm('Recalculer la vérification KYC automatique pour ce prestataire ?')) return;
       var csrfInp = document.querySelector('input[name="csrfmiddlewaretoken"]');
       var csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
       var csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : (csrfInp ? csrfInp.value : '');
+      if (btnEl && window.BabifixAdminUI) {
+        window.BabifixAdminUI.setButtonState(btnEl, 'loading', 'Calcul KYC...');
+      }
       fetch('/api/admin/prestataires/bulk-action/', {
         method: 'POST',
         credentials: 'same-origin',
@@ -1336,27 +1364,156 @@
       .then(function(r) { return r.json(); })
       .then(function(d) {
         if (d.ok) {
-          if (window.showBabifixToast) {
-            window.showBabifixToast('success', 'Verification KYC', 'Verification KYC recalculee avec succes.');
+          if (btnEl && window.BabifixAdminUI) {
+            window.BabifixAdminUI.setButtonState(btnEl, 'success', 'KYC vérifié');
           }
-          setTimeout(function() { window.location.reload(); }, 700);
+          if (window.showBabifixToast) {
+            window.showBabifixToast('success', 'Vérification KYC', 'Vérification KYC recalculée avec succès.');
+          }
+          if (typeof window.bxRefreshCurrentSection === 'function') {
+            setTimeout(window.bxRefreshCurrentSection, 350);
+          } else {
+            setTimeout(function() { window.location.reload(); }, 650);
+          }
         } else {
           var errMsg = d.error || 'Impossible de recalculer';
+          if (btnEl && window.BabifixAdminUI) {
+            window.BabifixAdminUI.setButtonState(btnEl, 'error', 'Échec');
+          }
           if (window.showBabifixToast) {
-            window.showBabifixToast('error', 'Verification KYC', errMsg);
-          } else {
-            alert('Erreur : ' + errMsg);
+            window.showBabifixToast('error', 'Vérification KYC', errMsg);
           }
         }
       })
       .catch(function() {
+        if (btnEl && window.BabifixAdminUI) {
+          window.BabifixAdminUI.setButtonState(btnEl, 'error', 'Hors ligne');
+        }
         if (window.showBabifixToast) {
-          window.showBabifixToast('error', 'Erreur reseau', 'Impossible de joindre le serveur.');
-        } else {
-          alert('Erreur reseau');
+          window.showBabifixToast('error', 'Erreur réseau', 'Impossible de joindre le serveur.');
         }
       });
     }
+
+    (function () {
+      var spinIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="animation:htmxPulse .7s linear infinite;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+      var checkIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+      var skTimer = null;
+
+      function showSkeleton() {
+        clearTimeout(skTimer);
+        skTimer = setTimeout(function () {
+          var sc = document.getElementById('section-content');
+          var sk = document.getElementById('bx-htmx-skeleton');
+          if (sc) sc.classList.add('is-htmx-loading');
+          if (sk) sk.classList.add('is-active');
+        }, 120);
+      }
+
+      function hideSkeleton() {
+        clearTimeout(skTimer);
+        var sc = document.getElementById('section-content');
+        var sk = document.getElementById('bx-htmx-skeleton');
+        if (sc) sc.classList.remove('is-htmx-loading');
+        if (sk) sk.classList.remove('is-active');
+      }
+
+      function setButtonState(btn, state, label) {
+        if (!btn) return;
+        if (!btn.dataset.bxOrigHtml) btn.dataset.bxOrigHtml = btn.innerHTML;
+        clearTimeout(btn._bxTimer);
+        btn.classList.add('bx-btn-state');
+        btn.classList.remove('is-loading', 'is-success', 'is-error');
+        if (state === 'idle') {
+          btn.disabled = false;
+          btn.innerHTML = btn.dataset.bxOrigHtml;
+          return;
+        }
+        btn.classList.add('is-' + state);
+        btn.disabled = (state === 'loading');
+        var ico = state === 'loading' ? spinIco : (state === 'success' ? checkIco : '');
+        btn.innerHTML = '<span class="bx-icon-morph" style="display:inline-flex;align-items:center;gap:6px;">' + ico + '<span></span></span>';
+        btn.firstChild.lastChild.textContent = label || (state === 'loading' ? 'Traitement...' : (state === 'success' ? 'Enregistré' : 'Erreur'));
+        if (state === 'success' || state === 'error') {
+          btn._bxTimer = setTimeout(function () { setButtonState(btn, 'idle'); }, 2400);
+        }
+      }
+
+      function wireForms() {
+        document.querySelectorAll('#section-content form[method="post"]:not([data-bx-wired])').forEach(function (f) {
+          f.setAttribute('data-bx-wired', '1');
+          f.addEventListener('submit', function () {
+            var btn = f.querySelector('button[type="submit"].btn-primary, button[type="submit"].table-btn');
+            if (btn) setButtonState(btn, 'loading', 'Enregistrement...');
+          });
+        });
+      }
+
+      window.BabifixAdminUI = {
+        showSkeleton: showSkeleton,
+        hideSkeleton: hideSkeleton,
+        setButtonState: setButtonState,
+        wireForms: wireForms
+      };
+
+      document.addEventListener('DOMContentLoaded', wireForms);
+      document.body.addEventListener('htmx:beforeRequest', showSkeleton);
+      document.body.addEventListener('htmx:afterRequest', hideSkeleton);
+      document.body.addEventListener('babifix:section-swapped', wireForms);
+
+      /* Blur morph subtil sur le switch de theme admin */
+      document.querySelectorAll('.theme-chip[data-set-theme]').forEach(function (chip) {
+        chip.addEventListener('click', function () {
+          chip.classList.add('is-morphing');
+          setTimeout(function () { chip.classList.remove('is-morphing'); }, 160);
+        });
+      });
+
+      /* Prefetch au survol des liens sidebar GET (sans logout ni actions POST) */
+      var prefetchedAdmin = Object.create(null);
+      document.querySelectorAll('.sidebar .nav-link[href^="/?section="]').forEach(function (a) {
+        a.addEventListener('pointerenter', function () {
+          var href = a.getAttribute('href');
+          if (!href || prefetchedAdmin[href]) return;
+          prefetchedAdmin[href] = true;
+          var lk = document.createElement('link');
+          lk.rel = 'prefetch';
+          lk.href = href;
+          document.head.appendChild(lk);
+        }, { passive: true });
+      });
+
+      /* Elasticite en limite haute/basse sur .content sans perturber position:fixed */
+      var contentEl = document.getElementById('section-content');
+      var reducedAdmin = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (contentEl && !reducedAdmin) {
+        var rOff = 0, rTimer = null;
+        function settleContent() {
+          if (rOff === 0) return;
+          rOff = 0;
+          contentEl.classList.add('bx-rubber-settling');
+          contentEl.style.transform = '';
+          clearTimeout(rTimer);
+          rTimer = setTimeout(function () {
+            contentEl.classList.remove('bx-rubber-settling');
+          }, 290);
+        }
+        window.addEventListener('wheel', function (e) {
+          var sy = window.scrollY || 0;
+          var maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          if ((sy <= 0 && e.deltaY < 0) || (sy >= maxY - 2 && e.deltaY > 0)) {
+            contentEl.classList.remove('bx-rubber-settling');
+            var pull = Math.max(-14, Math.min(14, -e.deltaY * 0.12));
+            rOff = Math.max(-16, Math.min(16, rOff * 0.55 + pull));
+            contentEl.style.transform = 'translate3d(0,' + rOff.toFixed(1) + 'px,0)';
+            clearTimeout(rTimer);
+            rTimer = setTimeout(settleContent, 110);
+          } else if (rOff !== 0) {
+            settleContent();
+          }
+        }, { passive: true });
+      }
+    })();
   </script>
 
   <!-- Hub Universel de Toast Notifications -->

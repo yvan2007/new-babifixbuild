@@ -186,13 +186,65 @@ class WalletService:
         return {"ok": True, "amount": float(amount_fcfa), "tier": tier}
 
     @staticmethod
+    def disputed_hold_fcfa(provider) -> Decimal:
+        """Calcule le montant total temporairement gele sur le Wallet suite a un litige grave/ouvert."""
+        from adminpanel.models import Dispute, Reservation
+        from adminpanel.services.escrow_service import _latest_devis, _reconciled_commission_net
+
+        if not provider:
+            return Decimal("0")
+        open_res_ids = list(
+            Dispute.objects.filter(
+                decision=Dispute.Decision.OPEN,
+                reservation__isnull=False,
+                reservation__assigned_provider_id=provider.pk,
+            )
+            .values_list("reservation_id", "priorite")
+            .distinct()
+        )
+        if not open_res_ids:
+            return Decimal("0")
+
+        held = Decimal("0")
+        seen_ids = set()
+        for res_id, prio in open_res_ids:
+            if res_id in seen_ids:
+                continue
+            seen_ids.add(res_id)
+            res = Reservation.objects.filter(pk=res_id).first()
+            if not res or not res.dispute_ouverte:
+                continue
+            # Gel wallet si les fonds de cette mission ont deja ete liberes vers le wallet
+            # ou si un litige critique/Haute priorite bloque un montant equivalent.
+            is_serious = bool(res.funds_released_at) or (prio == Dispute.Priority.HIGH)
+            if not is_serious:
+                continue
+            devis = _latest_devis(res)
+            if devis:
+                amt = _reconciled_commission_net(res, devis)[2]
+                if amt <= 0:
+                    amt = Decimal(str(devis.total_ttc or res.montant or 0))
+            else:
+                amt = Decimal(str(res.montant or 0))
+            if amt > 0:
+                held += amt
+        return held.quantize(Decimal("1"))
+
+    @staticmethod
     @transaction.atomic
     def request_withdrawal(provider_id: int, amount_fcfa: Decimal, phone: str, operator: str) -> dict:
         """
         Initie une demande de retrait Mobile Money.
         Status → pending (admin valide ou API Mobile Money déclenche le virement).
         """
-        from adminpanel.models import Provider, WalletTransaction
+        from adminpanel.models import PlatformConfig, Provider, WalletTransaction
+
+        cfg = PlatformConfig.get_solo()
+        if getattr(cfg, "payouts_frozen", False):
+            return {
+                "error": "payouts_frozen_reconciliation",
+                "detail": "Les retraits sont temporairement geles suite a la reconciliation comptable nocturne.",
+            }
 
         min_w, daily_cap, valid_operators = _get_withdrawal_limits()
         if amount_fcfa < min_w:
@@ -284,6 +336,19 @@ class WalletService:
                     f"Plafond journalier de retrait atteint "
                     f"({cap_str} FCFA). Deja demande "
                     f"aujourd'hui : {today_str} FCFA."
+                ),
+            }
+
+        held_dispute = WalletService.disputed_hold_fcfa(prov)
+        available_fcfa = max(Decimal("0"), (prov.solde_fcfa or Decimal("0")) - held_dispute)
+        if held_dispute > 0 and amount_fcfa > available_fcfa:
+            return {
+                "error": "dispute_hold",
+                "disputed_hold_fcfa": float(held_dispute),
+                "available_fcfa": float(available_fcfa),
+                "detail": (
+                    f"Montant bloque ({int(held_dispute)} FCFA) en attente d'arbitrage "
+                    f"sur un litige ouvert. Disponible pour retrait : {int(available_fcfa)} FCFA."
                 ),
             }
 
@@ -562,8 +627,20 @@ class WalletService:
         )
         _digits12 = f"{_seed % (10 ** 12):012d}"
         card_number = "5039" + _digits12  # 16 chiffres
+        held_dispute = WalletService.disputed_hold_fcfa(prov)
+        solde_num = float(prov.solde_fcfa or 0)
+        available_num = max(0.0, solde_num - float(held_dispute))
         return {
-            "solde_fcfa": float(prov.solde_fcfa or 0),
+            "solde_fcfa": solde_num,
+            "disputed_hold_fcfa": float(held_dispute),
+            "available_withdrawal_fcfa": available_num,
+            "is_task_force_b2b": bool(getattr(prov, "is_task_force_b2b", False)),
+            "b2b_payout_mode": getattr(prov, "b2b_payout_mode", "on_demand") or "on_demand",
+            "b2b_last_weekly_payout_at": (
+                prov.b2b_last_weekly_payout_at.isoformat()
+                if getattr(prov, "b2b_last_weekly_payout_at", None)
+                else None
+            ),
             # Titulaire + numéro de carte (affichés sur la carte wallet).
             "prestataire_nom": prov.nom or "",
             "card_number": card_number,
@@ -623,6 +700,113 @@ class WalletService:
             "pending_withdrawals_fcfa": float(pending_withdrawals["total"] or 0),
         }
 
+    @staticmethod
+    def run_weekly_task_force_payout(*, now=None, force: bool = False) -> dict:
+        """Option B Task Force B2B : virement groupe hebdomadaire chaque vendredi 16h00.
+
+        Idempotent sur la semaine ISO ('WEEKLY-<YYYY>-W<WW>-<provider_id>').
+        Respecte le gel de litiges, le minimum de retrait et le plafond journalier.
+        """
+        from django.db.models import Q, Sum
+        from adminpanel.models import Provider, WalletTransaction
+
+        now = now or timezone.localtime(timezone.now())
+        iso_year, iso_week, iso_weekday = now.isocalendar()
+        if not force and iso_weekday != 5:
+            return {"ok": True, "skipped": True, "reason": "not_friday", "weekday": iso_weekday}
+
+        min_w, daily_cap, valid_operators = _get_withdrawal_limits()
+        start_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        candidates = list(
+            Provider.objects.filter(
+                is_task_force_b2b=True,
+                b2b_payout_mode="weekly_friday",
+                statut=Provider.Status.VALID,
+                is_deleted=False,
+            )
+            .values_list("pk", flat=True)
+            .order_by("pk")
+        )
+
+        processed = []
+        skipped = []
+        for pid in candidates:
+            week_ref = f"WEEKLY-{iso_year}-W{iso_week:02d}-{pid}"
+            tx_id = None
+            with transaction.atomic():
+                prov = Provider.objects.select_for_update().get(pk=pid)
+                if WalletTransaction.objects.filter(
+                    provider=prov,
+                    tx_type="debit",
+                    status__in=["pending", "processing", "success"],
+                ).filter(Q(reference__startswith=week_ref) | Q(description__contains=week_ref)).exists():
+                    skipped.append({"provider_id": pid, "reason": "already_paid_this_week"})
+                    continue
+
+                raw_digits = "".join(ch for ch in (prov.wallet_phone or "") if ch.isdigit())
+                if raw_digits.startswith("225") and len(raw_digits) == 13:
+                    raw_digits = raw_digits[3:]
+                if len(raw_digits) != 10:
+                    skipped.append({"provider_id": pid, "reason": "missing_or_invalid_phone"})
+                    continue
+
+                op = (prov.wallet_operator or "wave").strip().lower()
+                if op not in valid_operators:
+                    op = "wave" if "wave" in valid_operators else next(iter(valid_operators))
+
+                held = WalletService.disputed_hold_fcfa(prov)
+                avail = max(Decimal("0"), Decimal(str(prov.solde_fcfa or 0)) - held)
+                today_sum = WalletTransaction.objects.filter(
+                    provider=prov,
+                    tx_type="debit",
+                    status__in=["pending", "processing", "success"],
+                    created_at__gte=start_day,
+                ).aggregate(t=Sum("amount_fcfa"))["t"] or Decimal("0")
+                rem_cap = max(Decimal("0"), daily_cap - today_sum)
+                amt = min(avail, rem_cap).quantize(Decimal("1"))
+
+                if amt < min_w:
+                    skipped.append({
+                        "provider_id": pid,
+                        "reason": "below_min_or_cap",
+                        "available_fcfa": float(avail),
+                    })
+                    continue
+
+                prov.solde_fcfa = Decimal(str(prov.solde_fcfa or 0)) - amt
+                prov.b2b_last_weekly_payout_at = now
+                prov.save(update_fields=["solde_fcfa", "b2b_last_weekly_payout_at"])
+                tx = WalletTransaction.objects.create(
+                    provider=prov,
+                    tx_type="debit",
+                    amount_fcfa=amt,
+                    operator=op,
+                    phone=raw_digits,
+                    reference=week_ref[:100],
+                    description=f"Virement groupe vendredi Task Force B2B (S{iso_week:02d}/{iso_year}) [{week_ref}]",
+                    status="pending",
+                )
+                tx_id = tx.pk
+
+            if tx_id is not None:
+                res_po = WalletService.process_withdrawal(tx_id)
+                processed.append({
+                    "provider_id": pid,
+                    "tx_id": tx_id,
+                    "amount_fcfa": float(amt),
+                    "payout_result": res_po,
+                })
+
+        return {
+            "ok": True,
+            "week": f"{iso_year}-W{iso_week:02d}",
+            "processed_count": len(processed),
+            "skipped_count": len(skipped),
+            "processed": processed,
+            "skipped": skipped,
+        }
+
 
 def _get_effective_commission_rate(provider) -> Decimal:
     """Commission effective réellement prélevée (fraction, ex. 0.12).
@@ -652,10 +836,12 @@ def _get_effective_commission_rate(provider) -> Decimal:
             except Exception:
                 pass
         now = timezone.now()
-        is_active_prem = bool(
-            getattr(provider, "is_premium", False)
-            and (not getattr(provider, "premium_until", None) or provider.premium_until >= now)
-        )
+        prem_until = getattr(provider, "premium_until", None)
+        grace_until = getattr(provider, "premium_grace_until", None)
+        if prem_until and grace_until is None:
+            grace_until = prem_until + timezone.timedelta(hours=48)
+        in_valid_window = (not prem_until) or (prem_until >= now) or (grace_until and grace_until > now)
+        is_active_prem = bool(getattr(provider, "is_premium", False) and in_valid_window)
         tier_now = (getattr(provider, "premium_tier", "") or "").lower() if is_active_prem else "standard"
         reduction = {"silver": 5, "gold": 10}.get(tier_now, 0)
         effective = base - Decimal(str(reduction)) / Decimal("100")

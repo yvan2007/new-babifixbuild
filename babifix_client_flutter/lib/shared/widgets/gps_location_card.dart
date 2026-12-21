@@ -149,15 +149,22 @@ class _GpsLocationCardState extends State<GpsLocationCard>
                       ],
                     ),
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
+                      duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 220),
+                      switchInCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                      switchOutCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
                       transitionBuilder: (child, anim) => FadeTransition(
                         opacity: anim,
                         child: SlideTransition(
                           position: Tween(
-                            begin: const Offset(0, 0.2),
+                            begin: const Offset(0, 0.16),
                             end: Offset.zero,
                           ).animate(anim),
-                          child: child,
+                          child: ScaleTransition(
+                            scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
+                            child: child,
+                          ),
                         ),
                       ),
                       child: widget.addressText.trim().isEmpty
@@ -279,7 +286,8 @@ class _GpsLocationCardState extends State<GpsLocationCard>
     return AnimatedBuilder(
       animation: _pulse,
       builder: (_, __) {
-        final t = Curves.easeOutBack.transform(_pulse.value.clamp(0.0, 1.0));
+        final raw = Curves.easeOutBack.transform(_pulse.value.clamp(0.0, 1.0));
+        final t = 0.85 + 0.15 * raw;
         return Transform.scale(
           scale: t,
           child: Container(

@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
+import '../../services/babifix_api.dart';
 import '../../shared/auth_utils.dart';
+import '../../shared/error_utils.dart';
 import '../../shared/app_palette_mode.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
@@ -60,6 +63,14 @@ class _ContratScreenState extends State<ContratScreen>
   bool _engagementChecked = false;
   final ScrollController _scrollCtrl = ScrollController();
 
+  // Signature tactile + OTP SMS + PDF verrouille
+  final List<List<Offset>> _sigStrokes = <List<Offset>>[];
+  final TextEditingController _otpCtrl = TextEditingController();
+  bool _otpRequested = false;
+  bool _otpSending = false;
+  bool _signing = false;
+  String _phoneMasked = '';
+
   static const _kAcceptedKey = 'contrat_accepte_at_v1';
 
   @override
@@ -101,6 +112,7 @@ class _ContratScreenState extends State<ContratScreen>
   void dispose() {
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
+    _otpCtrl.dispose();
     _fadeCtrl.dispose();
     super.dispose();
   }
@@ -174,9 +186,121 @@ class _ContratScreenState extends State<ContratScreen>
     }
   }
 
+  List<List<Map<String, double>>> _serializeStrokes() {
+    return _sigStrokes
+        .where((s) => s.length >= 2)
+        .map(
+          (s) => s
+              .map((p) => {
+                    'x': double.parse(p.dx.toStringAsFixed(1)),
+                    'y': double.parse(p.dy.toStringAsFixed(1)),
+                  })
+              .toList(),
+        )
+        .toList();
+  }
+
+  Future<void> _requestContractOtp(int contractId) async {
+    if (_otpSending) return;
+    setState(() => _otpSending = true);
+    try {
+      final res = await ContractsApi.requestOtp(contractId);
+      if (!mounted) return;
+      setState(() {
+        _otpSending = false;
+        _otpRequested = true;
+        _phoneMasked = '${res['phone_masked'] ?? ''}';
+      });
+      showBabifixToast(
+        context,
+        type: BabifixToastType.success,
+        message: 'Code OTP SMS envoye au $_phoneMasked.',
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _otpSending = false);
+        showBabifixToast(context, type: BabifixToastType.error, message: userFriendlyError(e));
+      }
+    }
+  }
+
+  Future<void> _signDigitalContract(int contractId) async {
+    if (_signing) return;
+    final strokes = _serializeStrokes();
+    final otp = _otpCtrl.text.trim();
+    if (strokes.isEmpty) {
+      showBabifixToast(
+        context,
+        type: BabifixToastType.warning,
+        message: 'Tracez votre signature manuscrite dans le cadre.',
+      );
+      return;
+    }
+    if (otp.length < 4) {
+      showBabifixToast(
+        context,
+        type: BabifixToastType.warning,
+        message: 'Saisissez le code OTP recu par SMS.',
+      );
+      return;
+    }
+    setState(() => _signing = true);
+    try {
+      await ContractsApi.signContract(
+        contractId,
+        otpCode: otp,
+        strokes: strokes,
+        signerName: '${_data?['nom'] ?? ''}',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kAcceptedKey, DateTime.now().toIso8601String());
+      if (!mounted) return;
+      setState(() {
+        _signing = false;
+        _acceptedAt = DateTime.now();
+        _sigStrokes.clear();
+        _otpCtrl.clear();
+      });
+      await _load();
+      if (!mounted) return;
+      showBabifixToast(
+        context,
+        type: BabifixToastType.success,
+        message: 'Contrat signe par OTP SMS + signature tactile et PDF archive.',
+      );
+      if (widget.mustAccept && widget.onAccepted != null) {
+        await Future.delayed(const Duration(milliseconds: 700));
+        if (mounted) widget.onAccepted!();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _signing = false);
+        showBabifixToast(context, type: BabifixToastType.error, message: userFriendlyError(e));
+      }
+    }
+  }
+
+  Future<void> _openContractPdf(String pdfPath) async {
+    final full = pdfPath.startsWith('http')
+        ? pdfPath
+        : '${babifixApiBaseUrl()}${pdfPath.startsWith('/') ? pdfPath : '/$pdfPath'}';
+    final uri = Uri.tryParse(full);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
   Future<void> _acceptContrat() async {
     final token = await readStoredApiToken();
     if (token == null || token.isEmpty) return;
+    final activeMap = _data?['active_contract'] as Map<String, dynamic>?;
+    final activeId = (activeMap?['id'] as num?)?.toInt();
+    final strokes = _serializeStrokes();
+    final otp = _otpCtrl.text.trim();
+    if (activeId != null && strokes.isNotEmpty && otp.length >= 4) {
+      await _signDigitalContract(activeId);
+      return;
+    }
     try {
       final res = await http.post(
         Uri.parse('${babifixApiBaseUrl()}/api/prestataire/contrat/sign/'),
@@ -184,7 +308,11 @@ class _ContratScreenState extends State<ContratScreen>
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
         },
-        body: '{"version":"${_data?['contrat_version'] ?? '1.0'}"}',
+        body: jsonEncode({
+          'version': '${_data?['contrat_version'] ?? '1.0'}',
+          if (strokes.isNotEmpty) 'signature_strokes': strokes,
+          if (otp.isNotEmpty) 'otp_code': otp,
+        }),
       ).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final now = DateTime.now();
@@ -192,12 +320,13 @@ class _ContratScreenState extends State<ContratScreen>
         await prefs.setString(_kAcceptedKey, now.toIso8601String());
         if (mounted) {
           setState(() => _acceptedAt = now);
+          await _load();
+          if (!mounted) return;
           showBabifixToast(
-        context,
-        type: BabifixToastType.success,
-        message: 'Contrat signé et enregistré. Merci !',
-      );
-          // Mode obligatoire : on bascule sur le dashboard via callback.
+            context,
+            type: BabifixToastType.success,
+            message: 'Contrat signé et archivé. Merci !',
+          );
           if (widget.mustAccept && widget.onAccepted != null) {
             await Future.delayed(const Duration(milliseconds: 700));
             if (mounted) widget.onAccepted!();
@@ -206,19 +335,19 @@ class _ContratScreenState extends State<ContratScreen>
       } else {
         if (mounted) {
           showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Erreur lors de la signature. Réessayez.',
-      );
+            context,
+            type: BabifixToastType.error,
+            message: 'Erreur lors de la signature. Réessayez.',
+          );
         }
       }
     } catch (_) {
       if (mounted) {
         showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Erreur réseau. Vérifiez votre connexion.',
-      );
+          context,
+          type: BabifixToastType.error,
+          message: 'Erreur réseau. Vérifiez votre connexion.',
+        );
       }
     }
   }
@@ -360,6 +489,40 @@ class _ContratScreenState extends State<ContratScreen>
                       _ClausesSection(
                         clauses: (_data!['clauses'] as List? ?? [])
                             .cast<Map<String, dynamic>>(),
+                      ),
+                      const SizedBox(height: 20),
+                      if (_data!['task_force_avenant'] is Map<String, dynamic>) ...[
+                        _TaskForceAvenantCard(
+                          avenant: _data!['task_force_avenant'] as Map<String, dynamic>,
+                          onRequestOtp: () => _requestContractOtp(
+                            ((_data!['task_force_avenant'] as Map)['id'] as num).toInt(),
+                          ),
+                          onSignWithPad: () => _signDigitalContract(
+                            ((_data!['task_force_avenant'] as Map)['id'] as num).toInt(),
+                          ),
+                          onOpenPdf: (url) => _openContractPdf(url),
+                        ),
+                        const SizedBox(height: 20),
+                      ],
+                      _TactileOtpSignaturePanel(
+                        contract: _data!['active_contract'] as Map<String, dynamic>?,
+                        strokes: _sigStrokes,
+                        otpCtrl: _otpCtrl,
+                        otpRequested: _otpRequested,
+                        otpSending: _otpSending,
+                        signing: _signing,
+                        phoneMasked: _phoneMasked,
+                        onClearPad: () => setState(() => _sigStrokes.clear()),
+                        onStrokeChanged: () => setState(() {}),
+                        onRequestOtp: () {
+                          final cid = ((_data!['active_contract'] as Map?)?['id'] as num?)?.toInt();
+                          if (cid != null) _requestContractOtp(cid);
+                        },
+                        onSignOtpTactile: () {
+                          final cid = ((_data!['active_contract'] as Map?)?['id'] as num?)?.toInt();
+                          if (cid != null) _signDigitalContract(cid);
+                        },
+                        onOpenPdf: (url) => _openContractPdf(url),
                       ),
                       const SizedBox(height: 24),
                       if (widget.mustAccept && _acceptedAt == null) ...[
@@ -1398,6 +1561,304 @@ class _MandatoryBanner extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TactileSignaturePainter extends CustomPainter {
+  final List<List<Offset>> strokes;
+  final Color inkColor;
+
+  _TactileSignaturePainter({required this.strokes, required this.inkColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = inkColor
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    for (final stroke in strokes) {
+      if (stroke.length < 2) continue;
+      final path = Path()..moveTo(stroke.first.dx, stroke.first.dy);
+      for (var i = 1; i < stroke.length; i++) {
+        path.lineTo(stroke[i].dx, stroke[i].dy);
+      }
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TactileSignaturePainter oldDelegate) => true;
+}
+
+class _TactileOtpSignaturePanel extends StatelessWidget {
+  const _TactileOtpSignaturePanel({
+    required this.contract,
+    required this.strokes,
+    required this.otpCtrl,
+    required this.otpRequested,
+    required this.otpSending,
+    required this.signing,
+    required this.phoneMasked,
+    required this.onClearPad,
+    required this.onStrokeChanged,
+    required this.onRequestOtp,
+    required this.onSignOtpTactile,
+    required this.onOpenPdf,
+  });
+
+  final Map<String, dynamic>? contract;
+  final List<List<Offset>> strokes;
+  final TextEditingController otpCtrl;
+  final bool otpRequested;
+  final bool otpSending;
+  final bool signing;
+  final String phoneMasked;
+  final VoidCallback onClearPad;
+  final VoidCallback onStrokeChanged;
+  final VoidCallback onRequestOtp;
+  final VoidCallback onSignOtpTactile;
+  final ValueChanged<String> onOpenPdf;
+
+  @override
+  Widget build(BuildContext context) {
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final surface = isLight ? Colors.white : _cardBg;
+    final border = isLight ? const Color(0xFFE2E8F0) : Colors.white.withValues(alpha: 0.14);
+    final textPrimary = isLight ? const Color(0xFF0F172A) : Colors.white;
+    final textMuted = isLight ? const Color(0xFF475569) : Colors.white70;
+    final pdfUrl = (contract?['pdf_url'] ?? '').toString();
+    final signed = contract?['signed'] == true;
+    final docHash = (contract?['document_hash'] ?? '').toString();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.draw_rounded, size: 18, color: BabifixDesign.ciOrange),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Signature Tactile & OTP SMS Certifies',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: textPrimary),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            signed
+                ? 'Document PDF verrouille et archive (empreinte ${docHash.length > 14 ? docHash.substring(0, 14) : docHash}...).'
+                : 'Signez avec votre doigt puis validez le code OTP recu par SMS pour archiver votre PDF officiel.',
+            style: TextStyle(fontSize: 12, color: textMuted),
+          ),
+          if (pdfUrl.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => onOpenPdf(pdfUrl),
+              icon: const Icon(Icons.picture_as_pdf_rounded),
+              label: const Text('Ouvrir / Telecharger le contrat PDF'),
+            ),
+          ],
+          if (!signed) ...[
+            const SizedBox(height: 12),
+            Container(
+              height: 130,
+              decoration: BoxDecoration(
+                color: isLight ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: border),
+              ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (details) {
+                  strokes.add(<Offset>[details.localPosition]);
+                  onStrokeChanged();
+                },
+                onPanUpdate: (details) {
+                  if (strokes.isEmpty) strokes.add(<Offset>[]);
+                  strokes.last.add(details.localPosition);
+                  onStrokeChanged();
+                },
+                child: CustomPaint(
+                  painter: _TactileSignaturePainter(
+                    strokes: strokes,
+                    inkColor: textPrimary,
+                  ),
+                  child: strokes.isEmpty
+                      ? Center(
+                          child: Text(
+                            'Tracez votre signature ici',
+                            style: TextStyle(fontSize: 12, color: textMuted),
+                          ),
+                        )
+                      : const SizedBox.expand(),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: strokes.isEmpty ? null : onClearPad,
+                child: const Text('Effacer la signature'),
+              ),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: otpSending ? null : onRequestOtp,
+                  icon: const Icon(Icons.sms_outlined, size: 18),
+                  label: Text(
+                    otpSending
+                        ? 'Envoi OTP...'
+                        : (otpRequested ? 'Renvoyer OTP ($phoneMasked)' : 'Recevoir OTP SMS'),
+                  ),
+                ),
+                SizedBox(
+                  width: 140,
+                  child: TextField(
+                    controller: otpCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: 'Code OTP',
+                      counterText: '',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: signing ? null : onSignOtpTactile,
+              icon: const Icon(Icons.verified_rounded),
+              label: Text(signing ? 'Scellement PDF...' : 'Signer & generer mon PDF'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TaskForceAvenantCard extends StatelessWidget {
+  const _TaskForceAvenantCard({
+    required this.avenant,
+    required this.onRequestOtp,
+    required this.onSignWithPad,
+    required this.onOpenPdf,
+  });
+
+  final Map<String, dynamic> avenant;
+  final VoidCallback onRequestOtp;
+  final VoidCallback onSignWithPad;
+  final ValueChanged<String> onOpenPdf;
+
+  @override
+  Widget build(BuildContext context) {
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final signed = avenant['signed'] == true;
+    final pdfUrl = (avenant['pdf_url'] ?? '').toString();
+    final ref = (avenant['reference'] ?? '').toString();
+    final clauses = (avenant['clauses'] as List? ?? []).whereType<Map>().toList();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isLight ? const Color(0xFFFFFBEB) : const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: signed ? const Color(0xFF22C55E) : const Color(0xFFF59E0B),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                signed ? Icons.verified_rounded : Icons.assignment_late_rounded,
+                color: signed ? const Color(0xFF16A34A) : const Color(0xFFD97706),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Avenant Task Force B2B ($ref)',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: isLight ? const Color(0xFF0F172A) : Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            signed
+                ? 'Avenant B2B signe : SLA 2-6h, tenue BABIFIX et non-sollicitation 12 mois actives.'
+                : 'Selection Task Force B2B active : tracez votre signature dans le cadre puis validez par OTP SMS.',
+            style: TextStyle(
+              fontSize: 12,
+              color: isLight ? const Color(0xFF475569) : Colors.white70,
+            ),
+          ),
+          if (clauses.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...clauses.take(4).map(
+              (c) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  '· ${c['titre']} : ${c['contenu']}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: isLight ? const Color(0xFF334155) : Colors.white70,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (!signed)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: onRequestOtp,
+                  child: const Text('OTP SMS Avenant'),
+                ),
+                FilledButton(
+                  onPressed: onSignWithPad,
+                  child: const Text('Signer l\'Avenant B2B'),
+                ),
+              ],
+            )
+          else if (pdfUrl.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: () => onOpenPdf(pdfUrl),
+              icon: const Icon(Icons.picture_as_pdf_rounded),
+              label: const Text('Telecharger Avenant B2B PDF'),
+            ),
         ],
       ),
     );

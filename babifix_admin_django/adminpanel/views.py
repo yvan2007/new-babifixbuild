@@ -2804,6 +2804,12 @@ def dashboard(request):
                     "SPLIT": Dispute.Decision.SPLIT,
                     "PARTAGE PARTIEL": Dispute.Decision.SPLIT,
                     "PARTAGE": Dispute.Decision.SPLIT,
+                    "REINTERVENTION": Dispute.Decision.REINTERVENTION,
+                    "REINTERVENTION GRATUITE": Dispute.Decision.REINTERVENTION,
+                    "RE-INTERVENTION": Dispute.Decision.REINTERVENTION,
+                    "GUARANTEE_INDEMNITY": Dispute.Decision.GUARANTEE_INDEMNITY,
+                    "INDEMNISATION GARANTIE": Dispute.Decision.GUARANTEE_INDEMNITY,
+                    "GUARANTEE": Dispute.Decision.GUARANTEE_INDEMNITY,
                     "OPEN": Dispute.Decision.OPEN,
                     "EN COURS": Dispute.Decision.OPEN,
                 }.get(_norm, decision)
@@ -2812,13 +2818,12 @@ def dashboard(request):
                 if getattr(request, "user", None) and request.user.is_authenticated:
                     dispute.decided_by = request.user
                 dispute.save(update_fields=["decision", "decided_at", "decided_by"])
-                # Applique RÉELLEMENT l'issue financière (libération / remboursement
-                # / partage). Sans cet appel, la décision n'était qu'une étiquette :
-                # aucun fond ne bougeait, aucune dette de remboursement n'était créée.
                 actionable = _canon in (
                     Dispute.Decision.REFUND,
                     Dispute.Decision.RELEASE,
                     Dispute.Decision.SPLIT,
+                    Dispute.Decision.REINTERVENTION,
+                    Dispute.Decision.GUARANTEE_INDEMNITY,
                 )
                 if dispute.reservation_id and actionable:
                     try:
@@ -2847,10 +2852,20 @@ def dashboard(request):
                                     f"{int(res.get('refund_owed', 0))} F CFA dû au client "
                                     f"(à verser depuis Finances).",
                                 )
+                            elif act == "reintervention":
+                                messages.success(
+                                    request,
+                                    f"Litige {litige_id} : re-intervention gratuite sous garantie ordonnee (< 24h).",
+                                )
+                            elif act == "guarantee_indemnity":
+                                messages.success(
+                                    request,
+                                    f"Litige {litige_id} : indemnisation {int(res.get('indemnity_fcfa', 0))} F CFA prelevee sur fonds de garantie (< 24h).",
+                                )
                             elif act == "split":
                                 messages.success(
                                     request,
-                                    f"Litige {litige_id} : partage appliqué  :  "
+                                    f"Litige {litige_id} : partage appliqué : "
                                     f"{int(res.get('to_provider', 0))} F CFA au prestataire, "
                                     f"{int(res.get('refund_owed', 0))} F CFA dû au client.",
                                 )
@@ -4395,7 +4410,7 @@ def api_client_home(request):
 
     _tier_cfgs = get_dynamic_tier_configs()
     _all_valid_providers = list(
-        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
+        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False)
         .select_related("category", "user")
         .defer(*PROVIDER_HEAVY_B64_FIELDS)
     )
@@ -4653,7 +4668,7 @@ def api_client_home(request):
     site = SiteContent.objects.filter(key="contact_admin_email").first()
     contact_admin = (site.value or "").strip() if site else ""
     from .views_verify import build_wallet_qr_url
-    from .models import PlatformConfig as _PC_me
+    from .models import DigitalContract as _DC_me, PlatformConfig as _PC_me
 
     verify_qr = build_wallet_qr_url("client", uid, request=request) if uid else ""
     return JsonResponse(
@@ -5017,7 +5032,7 @@ def api_public_providers(request):
 
     _bootstrap_data()
     qs = (
-        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
+        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False)
         .select_related("category")
         .defer(*PROVIDER_HEAVY_B64_FIELDS)
     )
@@ -5317,7 +5332,7 @@ def api_client_prestataires(request):
     """
     _bootstrap_data()
     qs = (
-        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False)
+        Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False)
         .select_related("category")
         .defer(*PROVIDER_HEAVY_B64_FIELDS)
     )
@@ -6233,19 +6248,30 @@ def api_client_create_reservation(request):
     user = User.objects.filter(id=request.api_user_id).first()
     client_label = (user.get_full_name() or user.username) if user else "Client Mobile"
 
+    _is_remote_req = bool(payload.get("is_remote_owner", False))
     prov = None
     pid = payload.get("provider_id")
     if pid is not None and str(pid).strip() != "":
         if not str(pid).isdigit():
             return JsonResponse({"error": "invalid_provider_id"}, status=400)
-        prov = Provider.objects.filter(
-            id=int(pid), statut=Provider.Status.VALID
-        ).first()
+        if _is_remote_req:
+            prov = Provider.objects.filter(
+                id=int(pid),
+                statut=Provider.Status.VALID,
+                is_task_force_b2b=True,
+                en_periode_probatoire=False,
+                average_rating__gte=4.7,
+                category__regime_kyc=Category.RegimeKyc.SENSIBLE_CASIER,
+            ).first()
+        else:
+            prov = Provider.objects.filter(
+                id=int(pid), statut=Provider.Status.VALID, is_task_force_b2b=False
+            ).first()
         if not prov:
             return JsonResponse(
                 {
                     "error": "provider_not_valid",
-                    "message": "Ce prestataire n'est pas validé ou n'existe pas.",
+                    "message": "Ce prestataire n'est pas valide ou ne repond pas aux criteres de securite de la demande.",
                 },
                 status=400,
             )
@@ -6394,6 +6420,43 @@ def api_client_create_reservation(request):
     client_message = str(
         payload.get("message", "") or payload.get("client_message", "") or ""
     )[:2000]
+    from .services.lot2a_terrain_service import ClientRiskService
+    _risk_flags = ClientRiskService.get_risk_flags(user)
+    if _risk_flags.get("suspended"):
+        return JsonResponse(
+            {
+                "error": "client_account_suspended",
+                "message": "Ce compte client est temporairement suspendu suite a un incident grave signale.",
+            },
+            status=403,
+        )
+    if _risk_flags.get("cash_disabled") and payment_type == Reservation.PaymentType.ESPECES:
+        return JsonResponse(
+            {
+                "error": "cash_disabled_risk_profile",
+                "message": "Le paiement en especes est desactive sur ce compte. Veuillez regler par Mobile Money ou Carte bancaire.",
+            },
+            status=403,
+        )
+    is_remote_owner = bool(payload.get("is_remote_owner", False))
+    access_mode = str(payload.get("access_mode", "") or "").strip()[:24]
+    if access_mode not in ("", "ONSITE_PROXY", "EMPTY_KEY_HANDOVER"):
+        access_mode = ""
+    if is_remote_owner and payment_type == Reservation.PaymentType.ESPECES:
+        # Verrou Diaspora : paiement 100 % digital (zero cash)
+        payment_type = Reservation.PaymentType.MOBILE_MONEY
+
+    fav_provider_obj = None
+    _fav_raw = payload.get("favorite_provider_id")
+    if _fav_raw and str(_fav_raw).isdigit():
+        fav_provider_obj = Provider.objects.filter(
+            pk=int(_fav_raw), statut=Provider.Status.VALID
+        ).first()
+        if fav_provider_obj and prov is None:
+            prov = fav_provider_obj
+            prest_user_id = prov.user_id
+            prest_label = prov.nom
+
     mobile_money_operator = _parse_mobile_money_operator(payload, payment_type)
     # Prix proposé par le client (optionnel)
     prix_propose_raw = payload.get("prix_propose")
@@ -6547,10 +6610,14 @@ def api_client_create_reservation(request):
         sos_fee_fcfa=sos_fee_fcfa,
         sos_sector=sos_sector,
         sos_expires_at=sos_expires_at,
+        push_dispatch_sent_at=timezone.now() if prov else None,
         idempotency_key=idem_key,
         appel_masque=True,  # Activer masquage par defaut
         # Privacy : adresse fine masquee jusqu'au paiement de caution ou acceptation devis.
         address_is_approximate=True,
+        is_remote_owner=is_remote_owner,
+        access_mode=access_mode,
+        favorite_provider=fav_provider_obj,
       )
     except Exception:  # Filet de sécurité : on logue la vraie cause, message neutre côté client.
         import traceback as _tb
@@ -6589,6 +6656,51 @@ def api_client_create_reservation(request):
                 )
         except Exception:
             pass
+
+    # Lot 2B : Tiers sur place (PIN 4 chiffres), Code Gardien (Affilie) & Dispatch Smart
+    _onsite_name = str(payload.get("onsite_contact_name", "") or "").strip()
+    _onsite_phone = str(payload.get("onsite_contact_phone", "") or "").strip()
+    if _onsite_name or _onsite_phone:
+        try:
+            from .services.lot2b_smart_diaspora_service import setup_onsite_proxy
+
+            setup_onsite_proxy(res_obj, _onsite_name, _onsite_phone)
+        except Exception:
+            logger.warning("setup_onsite_proxy failed for %s", reference, exc_info=True)
+
+    _aff_code = str(payload.get("affiliate_code", "") or "").strip()
+    if _aff_code:
+        try:
+            from .services.lot2b_monetisation_service import AffiliateService
+
+            cli_prof = UserProfile.objects.filter(user=user).first()
+            AffiliateService.bind_to_reservation(
+                reservation=res_obj,
+                short_code=_aff_code,
+                client_user=user,
+                client_phone=getattr(cli_prof, "telephone", "") or "",
+                device_id=str(payload.get("device_fingerprint", "") or ""),
+            )
+        except Exception:
+            logger.warning("AffiliateService.bind_to_reservation failed for %s", reference, exc_info=True)
+
+    try:
+        from .services.lot2b_smart_diaspora_service import SmartDispatchService
+
+        _wf_cat = None
+        if payload.get("category_id") and str(payload.get("category_id")).isdigit():
+            _wf_cat = Category.objects.filter(pk=int(payload["category_id"])).first()
+        elif prov and getattr(prov, "category_id", None):
+            _wf_cat = prov.category
+        _wf_tpl = getattr(_wf_cat, "workflow_template", "TECH_REPAIR") if _wf_cat else "TECH_REPAIR"
+        if is_remote_owner or fav_provider_obj is not None or prov is None or _wf_tpl == "PROJECT_MULTI_DAY":
+            SmartDispatchService.configure_dispatch(
+                reservation=res_obj,
+                favorite_provider=fav_provider_obj,
+                workflow_template=_wf_tpl,
+            )
+    except Exception:
+        logger.warning("SmartDispatchService.configure_dispatch failed for %s", reference, exc_info=True)
 
     # Diffusion Radar SOS 24/7 a tous les artisans du secteur si non assigne
     if sos_mode and prov is None:
@@ -6755,6 +6867,19 @@ def api_prestataire_register(request):
             casier_url = _decode_and_save_media(_cas_b64, "casiers", "casier")
     ref_nom = str(payload.get("reference_contact_nom") or "").strip()[:120]
     ref_tel = str(payload.get("reference_contact_tel") or "").strip()[:32]
+    ref2_nom = str(payload.get("reference_contact_2_nom") or "").strip()[:120]
+    ref2_tel = str(payload.get("reference_contact_2_tel") or "").strip()[:32]
+    rdv_raw = str(payload.get("entretien_physique_rdv_at") or "").strip()
+    rdv_lieu = str(payload.get("entretien_physique_lieu") or "").strip()[:160]
+    rdv_dt = None
+    if rdv_raw:
+        try:
+            from datetime import datetime as _dt_rdv
+            rdv_dt = _dt_rdv.fromisoformat(rdv_raw.replace("Z", "+00:00"))
+            if timezone.is_naive(rdv_dt):
+                rdv_dt = timezone.make_aware(rdv_dt, timezone.get_current_timezone())
+        except ValueError:
+            rdv_dt = None
     _cni_expiry_raw = str(payload.get("cni_expiry") or "").strip()
     _cni_expiry_date = None
     if _cni_expiry_raw:
@@ -6896,6 +7021,18 @@ def api_prestataire_register(request):
     if ref_tel:
         provider.reference_contact_tel = ref_tel
         _kyc_extra_fields.append("reference_contact_tel")
+    if ref2_nom:
+        provider.reference_contact_2_nom = ref2_nom
+        _kyc_extra_fields.append("reference_contact_2_nom")
+    if ref2_tel:
+        provider.reference_contact_2_tel = ref2_tel
+        _kyc_extra_fields.append("reference_contact_2_tel")
+    if rdv_dt is not None:
+        provider.entretien_physique_rdv_at = rdv_dt
+        _kyc_extra_fields.append("entretien_physique_rdv_at")
+    if rdv_lieu:
+        provider.entretien_physique_lieu = rdv_lieu
+        _kyc_extra_fields.append("entretien_physique_lieu")
     if str(payload.get("cni_number") or "").strip():
         provider.kyc_cni_number = str(payload.get("cni_number") or "").strip()[:80]
         _kyc_extra_fields.append("kyc_cni_number")
@@ -7256,6 +7393,19 @@ def api_prestataire_requests(request):
                 "cloture_countdown_end_at": item.cloture_countdown_end_at.isoformat()
                 if getattr(item, "cloture_countdown_end_at", None)
                 else None,
+                "mission_status": item.mission_status,
+                "push_acked_at": item.push_acked_at.isoformat()
+                if getattr(item, "push_acked_at", None)
+                else None,
+                "hardware_pickup": (lambda d: {
+                    "bon_commande_ref": d.bon_commande_ref,
+                    "pickup_code": d.pickup_code,
+                    "partner_nom": getattr(d.partner, "nom", ""),
+                    "partner_commune": getattr(d.partner, "commune", ""),
+                    "amount_fcfa": float(d.amount_fcfa or 0),
+                    "statut": d.statut,
+                    "pickup_verified_at": d.pickup_verified_at.isoformat() if d.pickup_verified_at else None,
+                } if d else None)(item.hardware_disbursements.select_related("partner").first()),
                 "bookingId": item.id,
             }
         )
@@ -8157,7 +8307,7 @@ def api_prestataire_me(request):
     }
 
     from .views_verify import build_wallet_qr_url
-    from .models import PlatformConfig as _PC_me
+    from .models import DigitalContract as _DC_me, PlatformConfig as _PC_me
 
     return JsonResponse(
         {
@@ -8222,6 +8372,18 @@ def api_prestataire_me(request):
                 "premium_tier": prov.premium_tier or "standard",
                 "is_premium": bool(prov.is_premium),
                 "is_premium_annual": bool(getattr(prov, "is_premium_annual", False)),
+                "is_task_force_b2b": bool(getattr(prov, "is_task_force_b2b", False)),
+                "b2b_payout_mode": getattr(prov, "b2b_payout_mode", "on_demand") or "on_demand",
+                "assistants_policy": prov.get_assistant_policy(),
+                "pending_avenant_task_force": (
+                    _DC_me.objects.filter(
+                        provider=prov,
+                        contract_type=_DC_me.ContractType.B2B_TASK_FORCE,
+                        status=_DC_me.Status.PENDING,
+                    ).exists()
+                    if getattr(prov, "is_task_force_b2b", False)
+                    else False
+                ),
                 # Taux de commission EFFECTIF (réduction premium incluse)  :  le
                 # même que celui réellement appliqué au devis → l'éditeur de
                 # devis l'affiche au lieu d'un 18% figé.
@@ -8232,6 +8394,23 @@ def api_prestataire_me(request):
                 "probation_missions_requises": int(getattr(_PC_me.get_solo(), "probation_missions_requises", 5) or 5),
                 "is_task_force_b2b": bool(getattr(prov, "is_task_force_b2b", False)),
                 "bonus_reduction_fcfa": int(_safe_decimal(getattr(prov, "bonus_reduction_fcfa", 0)).quantize(Decimal("1"))),
+                "premium_grace_until": (
+                    prov.premium_grace_until.isoformat()
+                    if getattr(prov, "premium_grace_until", None)
+                    else None
+                ),
+                "premium_in_grace": bool(
+                    prov.is_premium
+                    and prov.premium_until
+                    and prov.premium_until < timezone.now()
+                    and prov.premium_grace_until
+                    and prov.premium_grace_until > timezone.now()
+                ),
+                "disputed_hold_fcfa": int(
+                    (lambda _ws: _ws.disputed_hold_fcfa(prov))(
+                        __import__("adminpanel.services.wallet_service", fromlist=["WalletService"]).WalletService
+                    )
+                ),
             },
             "stats": {
                 "reservations_total": _reservations_total,
@@ -8359,6 +8538,19 @@ def api_auth_login(request):
             )
         # Nom d'utilisateur exact insensible à la casse (repli).
         _add(User.objects.filter(username__iexact=ident_l))
+        # Telephone CI/E.164 -> recherche sur UserProfile.phone_e164
+        try:
+            from .services.phone_otp_service import phone_lookup_variants
+            p_vars = phone_lookup_variants(ident)
+            if p_vars:
+                p_uids = list(
+                    UserProfile.objects.filter(phone_e164__in=p_vars, active=True)
+                    .values_list("user_id", flat=True)
+                )
+                if p_uids:
+                    _add(User.objects.filter(id__in=p_uids))
+        except Exception:
+            pass
 
     # Anti-timing-attack : on hash TOUJOURS un mot de passe  :  même si user inconnu  : 
     # pour que la durée de la réponse ne révèle pas l'existence d'un compte.
@@ -8420,7 +8612,13 @@ def api_auth_register(request):
     username = str(payload.get("username", "")).strip() or email_prefix
     password = str(payload.get("password", "")).strip()
     role = str(payload.get("role", "")).strip()
-    phone_e164 = str(payload.get("phone_e164", "") or "")[:24]
+    from .services.phone_otp_service import normalize_phone_e164, verify_phone_proof, verify_phone_otp
+
+    raw_phone_e164 = str(payload.get("phone_e164") or payload.get("phone") or "").strip()[:24]
+    phone_e164 = normalize_phone_e164(raw_phone_e164) or raw_phone_e164
+    phone_proof = str(payload.get("phone_verification_proof") or "").strip()
+    phone_otp_code = str(payload.get("phone_otp") or payload.get("otp") or "").strip()
+    skip_email_otp = bool(payload.get("skip_email_otp", False))
     country_code = str(payload.get("country_code", "CI") or "CI")[:5]
     # Sécurité : l'auto-inscription publique ne peut JAMAIS attribuer un rôle administrateur
     if role.lower() in ("admin", "super_admin", "moderator", "staff"):
@@ -8431,11 +8629,35 @@ def api_auth_register(request):
     }:
         return JsonResponse({"error": "invalid_role"}, status=400)
 
-    # Username obligatoire, utiliser email prefix si non fourni
+    # Verification OTP telephone si preuve ou code fourni (obligatoire si inscription sans mot de passe)
+    phone_verified_flag = False
+    if phone_e164 and phone_proof:
+        if not verify_phone_proof(phone_proof, phone_e164):
+            return JsonResponse({"error": "invalid_phone_proof", "message": "Preuve OTP telephone invalide ou expiree."}, status=400)
+        phone_verified_flag = True
+    elif phone_e164 and phone_otp_code:
+        otp_chk = verify_phone_otp(phone_e164, phone_otp_code)
+        if not otp_chk.get("ok"):
+            return JsonResponse(otp_chk, status=400)
+        phone_verified_flag = True
+
+    # Username auto-genere depuis telephone si absent
     if not username and email:
         username = email_prefix
+    if not username and phone_e164:
+        digits_u = "".join(ch for ch in phone_e164 if ch.isdigit())
+        base_u = f"bfx_{digits_u[-10:]}" if digits_u else "bfx_user"
+        username = base_u
+        suffix_n = 1
+        while User.objects.filter(username__iexact=username).exists():
+            suffix_n += 1
+            username = f"{base_u}_{suffix_n}"
     if not username:
         return JsonResponse({"error": "username_required"}, status=400)
+
+    import secrets as _secrets
+    if not password and phone_verified_flag:
+        password = _secrets.token_urlsafe(18)
     if not password:
         return JsonResponse({"error": "password_required"}, status=400)
     if len(password) < 6:
@@ -8443,11 +8665,10 @@ def api_auth_register(request):
     if User.objects.filter(username__iexact=username).exists():
         return JsonResponse({"error": "username_exists"}, status=400)
 
-    import secrets as _secrets
-
     # Nom complet choisi à l'inscription (stocké dans first_name pour persister
     # côté serveur  :  sinon le nom serait perdu à la reconnexion / réinstallation).
     full_name = str(payload.get("name") or payload.get("full_name") or "").strip()[:150]
+    commune_client = str(payload.get("commune") or payload.get("ville") or "").strip()[:80]
     user = User.objects.create_user(
         username=username,
         password=password,
@@ -8463,12 +8684,18 @@ def api_auth_register(request):
         role=role,
         active=True,
         phone_e164=phone_e164,
+        phone_verified=phone_verified_flag,
         country_code=country_code,
-        email_verify_token=email_token,
+        email_verify_token="" if (role == UserProfile.Role.PRESTATAIRE or phone_verified_flag or skip_email_otp) else email_token,
     )
-    # Envoi email de confirmation OTP (Clients et Prestataires) avec template officiel HTML
-    # NE DOIT JAMAIS faire échouer l'inscription : SMTP en arrière-plan daemon.
-    if user.email:
+    # Contournement strict Email OTP pour les artisans ou comptes verifies par Telephone OTP
+    should_send_email_otp = (
+        bool(user.email)
+        and role != UserProfile.Role.PRESTATAIRE
+        and not phone_verified_flag
+        and not skip_email_otp
+    )
+    if should_send_email_otp:
         try:
             from .views_v2 import _send_verification_email
 
@@ -8507,7 +8734,7 @@ def api_auth_register(request):
             Client.objects.create(
                 nom=full_name or username,
                 email=client_email,
-                ville=country_code,
+                ville=commune_client or country_code,
                 reservations=0,
                 depense=Decimal("0"),
             )
@@ -9840,11 +10067,22 @@ def api_client_pay_deposit(request, reference):
             valide_par_admin=False,
         )
 
+    hardware_order = None
+    try:
+        from .services.escrow_service import EscrowService
+        hardware_order = EscrowService.ensure_hardware_pickup_order(res)
+    except Exception:
+        hardware_order = None
+
     _schedule(
         [res.prestataire_user_id],
         "BABIFIX  :  Acompte reçu",
         f"L'acompte de {acompte} FCFA a été payé pour {res.reference}. Vous pouvez démarrer.",
-        {"type": "deposit.paid", "reference": res.reference},
+        {
+            "type": "deposit.paid",
+            "reference": res.reference,
+            "pickup_code": hardware_order.pickup_code if hardware_order else "",
+        },
     )
     return JsonResponse({
         "ok": True,
@@ -9852,6 +10090,9 @@ def api_client_pay_deposit(request, reference):
         "restant": str(restant),
         "overall_type": overall,
         "pct": str(pct),
+        "mission_status": res.mission_status,
+        "bon_commande_ref": hardware_order.bon_commande_ref if hardware_order else "",
+        "pickup_code": hardware_order.pickup_code if hardware_order else "",
     })
 
 
@@ -10225,7 +10466,10 @@ def api_prestataire_accept_demande(request, reference):
         return JsonResponse({"error": "not_authorized"}, status=403)
 
     _ok, _err = transition_reservation(
-        res, Reservation.Status.DEVIS_EN_COURS, request=request
+        res,
+        Reservation.Status.DEVIS_EN_COURS,
+        request=request,
+        extra_fields={"push_acked_at": res.push_acked_at or timezone.now()},
     )
     if not _ok:
         return JsonResponse({"error": "invalid_state", "allowed": _err}, status=400)
@@ -10412,8 +10656,13 @@ def api_prestataire_visite_done(request, reference):
     provider = Provider.objects.filter(user_id=request.api_user_id).first()
     if not provider:
         return JsonResponse({"error": "provider_not_found"}, status=403)
-    if res.assigned_provider_id != provider.id:
+    _is_competitive = getattr(res, "dispatch_mode", "") == "COMPETITIVE_3_QUOTES"
+    if not _is_competitive and res.assigned_provider_id != provider.id:
         return JsonResponse({"error": "not_authorized"}, status=403)
+    if _is_competitive and res.assigned_provider_id not in (None, provider.id):
+        # Si deja attribuee a un autre artisan apres choix client
+        if res.statut not in (Reservation.Status.DEMANDE_ENVOYEE, Reservation.Status.DEVIS_EN_COURS):
+            return JsonResponse({"error": "not_authorized"}, status=403)
     if not res.caution_payee:
         return JsonResponse(
             {"error": "caution_non_payee", "detail": "La caution n'est pas encore réglée."},
@@ -10653,7 +10902,13 @@ def api_prestataire_terminer_intervention(request, reference):
     except json.JSONDecodeError:
         body = {}
 
-    video_url = (body.get("preuve_video_url") or res.preuve_video_cloture_url or "").strip()
+    video_url = (
+        body.get("preuve_video_url")
+        or body.get("video_after_url")
+        or res.preuve_video_cloture_url
+        or getattr(res, "video_after_url", "")
+        or ""
+    ).strip()
     try:
         duree_sec = int(body.get("duree_sec") or res.preuve_video_cloture_duree_sec or 0)
     except (TypeError, ValueError):
@@ -10681,15 +10936,48 @@ def api_prestataire_terminer_intervention(request, reference):
             status=400,
         )
 
-    cfg = PlatformConfig.get_solo()
-    countdown_hours = int(getattr(cfg, "escrow_auto_confirm_hours", 48) or 48)
+    old_part_shown = bool(body.get("old_part_shown_in_video", res.old_part_shown_in_video))
+    old_part_url = str(body.get("old_part_proof_url") or res.old_part_proof_url or "").strip()[:500]
+    _latest_dev = Devis.objects.filter(reservation=res, est_estimation=False).order_by("-created_at").first()
+    _has_parts_line = bool(_latest_dev and Decimal(str(_latest_dev.total_fournitures or 0)) > 0)
+    _tpl_cat = getattr(getattr(res, "assigned_provider", None), "category", None)
+    _is_time_svc = bool(_tpl_cat and getattr(_tpl_cat, "workflow_template", "") == "TIME_SERVICE")
+    if _has_parts_line and not _is_time_svc and not old_part_shown and not old_part_url:
+        return JsonResponse(
+            {
+                "error": "old_part_proof_required",
+                "message": "Mission avec Ligne A (pieces) : montrez obligatoirement l'ancienne piece defectueuse remise au client.",
+            },
+            status=400,
+        )
+
+    _vb_url = str(body.get("video_before_url") or getattr(res, "video_before_url", "") or "").strip()[:500]
+    _va_url = str(body.get("video_after_url") or video_url or getattr(res, "video_after_url", "") or "").strip()[:500]
+    if getattr(res, "is_remote_owner", False):
+        if not _vb_url or not _va_url:
+            return JsonResponse(
+                {
+                    "error": "diaspora_video_360_required",
+                    "message": "Mode Haute Securite Diaspora : les videos 360 Avant et Apres sont obligatoires pour clore.",
+                },
+                status=400,
+            )
+
+    from .services.lot2b_smart_diaspora_service import get_effective_escrow_hours
+    countdown_hours = get_effective_escrow_hours(res)
     now = timezone.now()
     countdown_end = now + timezone.timedelta(hours=countdown_hours)
 
     extra_done = {
         "prestation_terminee_at": now,
         "cloture_countdown_end_at": countdown_end,
+        "old_part_shown_in_video": old_part_shown,
+        "old_part_proof_url": old_part_url,
     }
+    if _vb_url:
+        extra_done["video_before_url"] = _vb_url
+    if _va_url:
+        extra_done["video_after_url"] = _va_url
     if video_url:
         extra_done["preuve_video_cloture_url"] = video_url[:500]
         extra_done["preuve_video_cloture_duree_sec"] = max(10, duree_sec) if video_url else duree_sec
@@ -10708,6 +10996,14 @@ def api_prestataire_terminer_intervention(request, reference):
             status=400,
         )
 
+    b2b_settlement = None
+    if getattr(res, "pro_site_id", None) and (has_video or getattr(res, "arrival_qr_verified", False)):
+        try:
+            from .services.b2b_service import B2BService
+            b2b_settlement = B2BService.settle_intervention_at_closing(res)
+        except Exception:
+            logger.warning("B2B closing settle failed %s", res.reference, exc_info=True)
+
     _schedule(
         [res.client_user_id] if res.client_user_id else [],
         "Travaux termines",
@@ -10722,9 +11018,11 @@ def api_prestataire_terminer_intervention(request, reference):
     return JsonResponse({
         "ok": True,
         "statut": res.statut,
+        "mission_status": res.mission_status,
         "cloture_countdown_end_at": countdown_end.isoformat(),
         "countdown_hours": countdown_hours,
         "preuve_video_cloture_url": res.preuve_video_cloture_url or "",
+        "b2b_settlement": b2b_settlement,
     })
 
 
@@ -10929,6 +11227,13 @@ def api_client_confirmer_travaux(request, reference):
             status=400,
         )
 
+    if getattr(res, "pro_site_id", None) and not getattr(res, "b2b_prepaid_debited", False):
+        try:
+            from .services.b2b_service import B2BService
+            B2BService.settle_intervention_at_closing(res)
+        except Exception:
+            logger.warning("B2B confirm settle failed %s", res.reference, exc_info=True)
+
     # Mobile Money déjà soldé : la confirmation libère les fonds bloqués en escrow.
     # ESPÈCES : on NE libère RIEN ici  :  c'est le handshake qui s'applique
     # (le client déclare « j'ai payé en espèces », PUIS le prestataire confirme
@@ -11078,8 +11383,13 @@ def api_prestataire_create_devis(request, reference):
     provider = Provider.objects.filter(user_id=request.api_user_id).first()
     if not provider:
         return JsonResponse({"error": "provider_not_found"}, status=403)
-    if res.assigned_provider_id != provider.id:
+    _is_competitive = getattr(res, "dispatch_mode", "") == "COMPETITIVE_3_QUOTES"
+    if not _is_competitive and res.assigned_provider_id != provider.id:
         return JsonResponse({"error": "not_authorized"}, status=403)
+    if _is_competitive and res.assigned_provider_id not in (None, provider.id):
+        # Si deja attribuee a un autre artisan apres choix client
+        if res.statut not in (Reservation.Status.DEMANDE_ENVOYEE, Reservation.Status.DEVIS_EN_COURS):
+            return JsonResponse({"error": "not_authorized"}, status=403)
 
     if request.method == "GET":
         existing = Devis.objects.filter(reservation=res).order_by("-created_at").first()
@@ -11107,10 +11417,13 @@ def api_prestataire_create_devis(request, reference):
             status=403,
         )
 
-    if res.statut not in [
+    _allowed_devis_states = [
         Reservation.Status.DEMANDE_ENVOYEE,
         Reservation.Status.DEVIS_EN_COURS,
-    ]:
+    ]
+    if _is_competitive:
+        _allowed_devis_states.append(Reservation.Status.DEVIS_ENVOYE)
+    if res.statut not in _allowed_devis_states:
         return JsonResponse({"error": "invalid_state"}, status=400)
 
     try:
@@ -11158,13 +11471,38 @@ def api_prestataire_create_devis(request, reference):
 
     # Seul un devis FERME déjà envoyé/accepté bloque un nouveau devis. Une
     # estimation (indicative) ne bloque pas : elle sera suivie d'un devis ferme.
-    existing_devis = Devis.objects.filter(
-        reservation=res,
-        est_estimation=False,
-        statut__in=[Devis.Statut.ENVOYE, Devis.Statut.ACCEPTE],
-    ).first()
-    if existing_devis:
-        return JsonResponse({"error": "devis_already_exists"}, status=400)
+    # En mode COMPETITIVE_3_QUOTES, jusqu'a 3 prestataires distincts peuvent soumettre un devis ferme.
+    if _is_competitive and not est_estimation:
+        if Devis.objects.filter(
+            reservation=res,
+            prestataire=provider,
+            est_estimation=False,
+            statut__in=[Devis.Statut.ENVOYE, Devis.Statut.ACCEPTE],
+        ).exists():
+            return JsonResponse({"error": "devis_already_exists"}, status=400)
+        firm_count = Devis.objects.filter(
+            reservation=res,
+            est_estimation=False,
+            statut__in=[Devis.Statut.ENVOYE, Devis.Statut.ACCEPTE],
+        ).count()
+        max_q = int(getattr(res, "max_competitive_quotes", 3) or 3)
+        if firm_count >= max_q:
+            return JsonResponse(
+                {
+                    "error": "competitive_quote_limit_reached",
+                    "max_quotes": max_q,
+                    "detail": f"Le plafond de {max_q} devis comparatifs pour ce chantier est atteint.",
+                },
+                status=409,
+            )
+    else:
+        existing_devis = Devis.objects.filter(
+            reservation=res,
+            est_estimation=False,
+            statut__in=[Devis.Statut.ENVOYE, Devis.Statut.ACCEPTE],
+        ).first()
+        if existing_devis:
+            return JsonResponse({"error": "devis_already_exists"}, status=400)
 
     # Quota de devis actifs selon le palier (Standard 3, Silver 15, Gold illimité)
     from .services.provider_subscription_service import ProviderSubscriptionService
@@ -11220,7 +11558,7 @@ def api_prestataire_create_devis(request, reference):
     # Validation transition de statut  :  seulement pour un devis FERME (qui fait
     # passer la demande à DEVIS_ENVOYE, état payable). Une estimation ne change
     # pas l'état payable : on ne valide donc pas cette transition.
-    if not est_estimation:
+    if not est_estimation and not (_is_competitive and res.statut == Reservation.Status.DEVIS_ENVOYE):
         is_valid, allowed = validate_reservation_transition(res.statut, "DEVIS_ENVOYE")
         if not is_valid:
             return JsonResponse(
@@ -11228,7 +11566,8 @@ def api_prestataire_create_devis(request, reference):
                 status=400,
             )
 
-    # Validation anti-prix exorbitant non detaille (devis ferme uniquement, sans censure)
+    guardrail_justif = str(payload.get("guardrail_justification", "") or "").strip()[:1000]
+    # Garde-fou Prix (+60 % max au-dessus du referentiel sans justification detaillee)
     if not est_estimation:
         valid_lines_preview = []
         preview_total = Decimal("0")
@@ -11251,6 +11590,7 @@ def api_prestataire_create_devis(request, reference):
         if remise_preview > preview_total:
             remise_preview = preview_total
         net_preview = preview_total - remise_preview
+
         try:
             from .services.intelligence_service import SmartDevisAdvisor
 
@@ -11282,6 +11622,36 @@ def api_prestataire_create_devis(request, reference):
         except Exception:
             pass
 
+        from .services.lot2a_terrain_service import evaluate_price_guardrail
+        _gr_probe = evaluate_price_guardrail(
+            category_id=provider.category_id,
+            total_ttc=net_preview,
+            description=diagnostic or res.title or "",
+            justification=guardrail_justif,
+            ville=provider.ville or "Abidjan",
+        )
+        # Si aucune borne explicite categorie n'est fixee, note_prestataire detaillee vaut justification ;
+        # si la categorie porte max_price_guardrail explicite, guardrail_justification est strictement exigee.
+        _effective_justif = guardrail_justif or (
+            note_prestataire if not _gr_probe.get("has_category_guardrail") else ""
+        )
+        _gr_check = evaluate_price_guardrail(
+            category_id=provider.category_id,
+            total_ttc=net_preview,
+            description=diagnostic or res.title or "",
+            justification=_effective_justif,
+            ville=provider.ville or "Abidjan",
+        )
+        if _gr_check.get("blocked"):
+            return JsonResponse(
+                {
+                    "error": "price_guardrail_justification_required",
+                    "guardrail": _gr_check,
+                    "detail": _gr_check["message"],
+                },
+                status=400,
+            )
+
     above_ceiling_escrow_enforced = False
     ceiling_notice = ""
     try:
@@ -11295,6 +11665,7 @@ def api_prestataire_create_devis(request, reference):
             heure_fin=parsed_heure_fin,
             validite_jours=validite_jours,
             note_prestataire=note_prestataire,
+            guardrail_justification=guardrail_justif,
             photos_prestataire=devis_photos,
             commission_rate=commission_rate,
         )
@@ -11365,6 +11736,11 @@ def api_prestataire_create_devis(request, reference):
             devis.save()
             devis.refresh_from_db()
             net_ttc = devis.total_ttc
+            try:
+                from .services.calendar_service import CalendarService
+                CalendarService.lock_quote_option_2h(devis)
+            except Exception:
+                logger.warning("lock_quote_option_2h failed for %s", devis.reference, exc_info=True)
             # Un devis ferme périme les estimations antérieures (évite le doublon
             # côté client).
             Devis.objects.filter(
@@ -11550,62 +11926,66 @@ def api_reservation_devis(request, reference):
     except Exception:
         pass
 
-    return JsonResponse(
-        {
-            "devis": {
-                "id": devis.id,
-                "reference": devis.reference,
-                "prestataire": {
-                    "id": devis.prestataire.id,
-                    "nom": devis.prestataire.nom,
-                    "specialite": devis.prestataire.specialite,
-                    "artisan_tier": getattr(devis.prestataire, "artisan_tier", "palier_1_proximite"),
-                    "plafond_intervention_fcfa": prov_plafond,
-                },
-                "above_ceiling_escrow_enforced": above_ceiling_escrow,
-                "price_vigilance": price_vigilance,
-                "diagnostic": devis.diagnostic,
-                "date_proposee": str(devis.date_proposee)
-                if devis.date_proposee
-                else None,
-                "heure_debut": str(devis.heure_debut) if devis.heure_debut else None,
-                "heure_fin": str(devis.heure_fin) if devis.heure_fin else None,
-                "sous_total": float(devis.sous_total),
-                "total_fournitures": float(getattr(devis, "total_fournitures", 0) or 0),
-                "total_main_oeuvre": float(getattr(devis, "total_main_oeuvre", 0) or 0),
-                "remise": float(devis.remise or 0),
-                "commission_rate": devis.commission_rate,
-                "commission_part_pro_pct": float(getattr(devis, "commission_part_pro_pct", 12) or 12),
-                "frais_garantie_client_pct": float(getattr(devis, "frais_garantie_client_pct", 6) or 6),
-                "commission_pro_montant": float(getattr(devis, "commission_pro_montant", 0) or 0),
-                "frais_garantie_client_montant": float(getattr(devis, "frais_garantie_client_montant", 0) or 0),
-                "commission_montant": float(devis.commission_montant),
-                "fournitures_mode": getattr(devis, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE",
-                "total_ttc": float(devis.total_ttc),
-                "net_prestataire": float(devis.net_prestataire),
-                "note_prestataire": devis.note_prestataire,
-                "photos_prestataire": devis.photos_prestataire or [],
-                "refus_motif": devis.refus_motif or "",
-                "validite_jours": devis.validite_jours,
-                "statut": devis.statut,
-                "est_estimation": devis.est_estimation,
-                "prix_min": float(devis.prix_min),
-                "prix_max": float(devis.prix_max),
-                "created_at": str(devis.created_at),
-                "lignes": [
-                    {
-                        "id": l.id,
-                        "type_ligne": l.type_ligne,
-                        "description": l.description,
-                        "quantite": l.quantite,
-                        "prix_unitaire": float(l.prix_unitaire),
-                        "total": float(l.total),
-                    }
-                    for l in devis.lignes.all()
-                ],
-            },
-        }
-    )
+    from .services.lot2a_terrain_service import format_client_price_breakdown
+    client_breakdown = format_client_price_breakdown(res, devis)
+    devis_payload = {
+        "id": devis.id,
+        "reference": devis.reference,
+        "prestataire": {
+            "id": devis.prestataire.id,
+            "nom": devis.prestataire.nom,
+            "specialite": devis.prestataire.specialite,
+            "artisan_tier": getattr(devis.prestataire, "artisan_tier", "palier_1_proximite"),
+            "plafond_intervention_fcfa": prov_plafond,
+        },
+        "above_ceiling_escrow_enforced": above_ceiling_escrow,
+        "price_vigilance": price_vigilance,
+        "client_price_breakdown": client_breakdown,
+        "diagnostic": devis.diagnostic,
+        "date_proposee": str(devis.date_proposee) if devis.date_proposee else None,
+        "heure_debut": str(devis.heure_debut) if devis.heure_debut else None,
+        "heure_fin": str(devis.heure_fin) if devis.heure_fin else None,
+        "option_locked_until": devis.option_locked_until.isoformat() if getattr(devis, "option_locked_until", None) else None,
+        "guardrail_justification": getattr(devis, "guardrail_justification", "") or "",
+        "sous_total": float(devis.sous_total),
+        "total_fournitures": float(getattr(devis, "total_fournitures", 0) or 0),
+        "total_main_oeuvre": float(getattr(devis, "total_main_oeuvre", 0) or 0),
+        "remise": float(devis.remise or 0),
+        "frais_garantie_client_pct": float(getattr(devis, "frais_garantie_client_pct", 6) or 6),
+        "frais_garantie_client_montant": float(getattr(devis, "frais_garantie_client_montant", 0) or 0),
+        "fournitures_mode": getattr(devis, "fournitures_mode", "SEQUESTRE") or "SEQUESTRE",
+        "total_ttc": float(devis.total_ttc),
+        "note_prestataire": devis.note_prestataire,
+        "photos_prestataire": devis.photos_prestataire or [],
+        "refus_motif": devis.refus_motif or "",
+        "validite_jours": devis.validite_jours,
+        "statut": devis.statut,
+        "est_estimation": devis.est_estimation,
+        "prix_min": float(devis.prix_min),
+        "prix_max": float(devis.prix_max),
+        "created_at": str(devis.created_at),
+        "lignes": [
+            {
+                "id": l.id,
+                "type_ligne": l.type_ligne,
+                "description": l.description,
+                "quantite": l.quantite,
+                "prix_unitaire": float(l.prix_unitaire),
+                "total": float(l.total),
+            }
+            for l in devis.lignes.all()
+        ],
+    }
+    if is_prest or request.api_role == "admin":
+        devis_payload.update({
+            "commission_rate": devis.commission_rate,
+            "commission_part_pro_pct": float(getattr(devis, "commission_part_pro_pct", 12) or 12),
+            "commission_pro_montant": float(getattr(devis, "commission_pro_montant", 0) or 0),
+            "commission_montant": float(devis.commission_montant),
+            "net_prestataire": float(devis.net_prestataire),
+        })
+
+    return JsonResponse({"devis": devis_payload})
 
 
 @csrf_exempt
@@ -11734,6 +12114,12 @@ def api_client_accept_devis(request, reference):
         res.commission = reconciled_comm
         res.save(update_fields=update_fields)
 
+    try:
+        from .services.calendar_service import CalendarService
+        CalendarService.confirm_mission_block(res, devis)
+    except Exception:
+        logger.warning("confirm_mission_block failed for %s", res.reference, exc_info=True)
+
     # Met à jour la carte devis du fil + ajoute un événement système clair.
     try:
         from .services.conversation_service import post_devis_card, post_system_event
@@ -11801,6 +12187,13 @@ def api_client_refuse_devis(request, reference):
     if not _ok:
         return JsonResponse({"error": "transition_invalide", "detail": _err}, status=400)
 
+    diag_forfeit = {}
+    try:
+        from .services.lot2a_terrain_service import DiagnosticForfeitService
+        diag_forfeit = DiagnosticForfeitService.forfeit_to_provider(res, reason="refused_devis")
+    except Exception:
+        logger.warning("forfeit_to_provider failed on refuse_devis %s", res.reference, exc_info=True)
+
     _schedule(
         [res.assigned_provider.user_id] if res.assigned_provider else [],
         "Devis refusé",
@@ -11808,7 +12201,12 @@ def api_client_refuse_devis(request, reference):
         {"type": "devis.refused", "reference": res.reference},
     )
 
-    return JsonResponse({"ok": True, "statut": res.statut})
+    return JsonResponse({
+        "ok": True,
+        "statut": res.statut,
+        "diagnostic_forfeited": bool(diag_forfeit.get("ok")),
+        "diagnostic_forfeited_amount_fcfa": diag_forfeit.get("amount_fcfa", 0),
+    })
 
 
 def error_500(request):
@@ -12151,7 +12549,7 @@ def api_public_search(request):
             })
 
     providers_out = []
-    provs_qs = Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False).select_related("category")
+    provs_qs = Provider.objects.filter(statut=Provider.Status.VALID, is_deleted=False, is_task_force_b2b=False).select_related("category")
     for p in provs_qs:
         if q_norm:
             hay_p = _normalize_metier(

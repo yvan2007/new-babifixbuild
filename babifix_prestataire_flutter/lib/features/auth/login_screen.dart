@@ -7,9 +7,11 @@ import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/error_utils.dart';
+import '../../shared/services/babifix_user_store.dart';
 import '../../shared/social_auth_service.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
+import '../../shared/widgets/phone_otp_screen.dart';
 import 'forgot_password_screen.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 
@@ -158,6 +160,41 @@ class _LoginScreenState extends State<LoginScreen>
     } finally {
       if (mounted) setState(() => _loadingGoogle = false);
     }
+  }
+
+  Future<void> _submitPhoneOtp() async {
+    if (_loading || _loadingGoogle) return;
+    final res = await Navigator.of(context).push<PhoneOtpResult>(
+      babifixRoute(
+        (_) => const PhoneOtpScreen(
+          appRole: 'prestataire',
+          mode: 'auto',
+          title: 'Connexion SMS / WhatsApp',
+          subtitle: 'Entrez votre numero pour recevoir votre code d\'acces.',
+        ),
+      ),
+    );
+    if (!mounted || res == null) return;
+    if (!res.existingAccount || res.accessToken == null || res.accessToken!.isEmpty) {
+      _snack('Aucun compte artisan trouve pour ${res.phoneE164}. Finalisez votre inscription.');
+      widget.onCreateAccount?.call();
+      return;
+    }
+    final role = (res.role ?? '').trim().toLowerCase();
+    if (role.isNotEmpty && role != 'prestataire' && role != 'provider' && role != 'admin') {
+      _snack('Ce numero appartient a un compte Client. Utilisez l\'application BABIFIX Client.');
+      return;
+    }
+    await writeStoredApiToken(res.accessToken!);
+    if (res.refreshToken != null && res.refreshToken!.isNotEmpty) {
+      await writeStoredRefreshToken(res.refreshToken);
+    }
+    await BabifixUserStore.saveProfile(
+      phone: res.phoneE164,
+      name: (res.username ?? '').trim().isNotEmpty ? res.username!.trim() : null,
+    );
+    babifixRegisterFcm(res.accessToken!);
+    if (mounted) widget.onSuccess();
   }
 
   void _snack(String msg) {
@@ -386,6 +423,39 @@ class _LoginScreenState extends State<LoginScreen>
                                     ],
                                   ),
                                   const SizedBox(height: 14),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    height: 48,
+                                    child: OutlinedButton.icon(
+                                      onPressed: (_loading || _loadingGoogle)
+                                          ? null
+                                          : _submitPhoneOtp,
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        backgroundColor: const Color(0xFFE87722)
+                                            .withValues(alpha: 0.14),
+                                        side: const BorderSide(
+                                          color: Color(0xFFE87722),
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(14),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.sms_rounded,
+                                        size: 20,
+                                        color: Color(0xFFE87722),
+                                      ),
+                                      label: const Text(
+                                        'Connexion par SMS / WhatsApp (OTP)',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
                                   SizedBox(
                                     width: double.infinity,
                                     height: 48,

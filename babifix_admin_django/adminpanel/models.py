@@ -143,6 +143,16 @@ class Provider(models.Model):
         default=False,
         help_text="L'essai gratuit premium (7 jours) a déjà été utilisé",
     )
+    premium_grace_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Fin de la periode de grace 48h apres expiration abonnement Pro avant retour Standard",
+    )
+    premium_j3_reminded_for = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Echeance d'abonnement pour laquelle la relance J-3 Push+SMS a deja ete envoyee",
+    )
     # v2 : Galerie réalisations (max 12 photos, data URL base64)
     portfolio_photos = models.JSONField(
         default=list,
@@ -411,6 +421,29 @@ class Provider(models.Model):
         default="",
         help_text="Telephone de la personne de reference",
     )
+    reference_contact_2_nom = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Nom de la 2e personne de reference terrain (metiers sensibles)",
+    )
+    reference_contact_2_tel = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        help_text="Telephone de la 2e personne de reference terrain (metiers sensibles)",
+    )
+    entretien_physique_rdv_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Creneau souhaite ou planifie pour l'entretien physique (SENSIBLE_CASIER)",
+    )
+    entretien_physique_lieu = models.CharField(
+        max_length=160,
+        blank=True,
+        default="",
+        help_text="Lieu ou agence prevu pour l'entretien physique",
+    )
     certificat_medical_url = models.TextField(
         blank=True,
         default="",
@@ -463,11 +496,38 @@ class Provider(models.Model):
         help_text="Reference de la convention interne Task Force B2B",
     )
     task_force_convention_signed_at = models.DateTimeField(null=True, blank=True)
+    b2b_payout_mode = models.CharField(
+        max_length=20,
+        choices=[
+            ("on_demand", "Retrait libre (Option A)"),
+            ("weekly_friday", "Virement groupe vendredi (Option B)"),
+        ],
+        default="on_demand",
+        db_index=True,
+        help_text="Option de decaissement Task Force B2B : libre ou virement groupe hebdomadaire chaque vendredi",
+    )
+    b2b_last_weekly_payout_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Horodatage du dernier virement groupe vendredi (Option B)",
+    )
     bonus_reduction_fcfa = models.DecimalField(
         max_digits=12,
         decimal_places=2,
         default=0,
         help_text="Bons de parrainage ou reduction non retirables utilisables sur l'app",
+    )
+    is_urgent_online = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Interrupteur Disponible en Urgence pour reception des pannes immediates (< 2h)",
+    )
+    ical_token = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Jeton prive pour export flux iCal (.ics) Google / Apple Calendar",
     )
 
     def save(self, *args, **kwargs):
@@ -484,6 +544,30 @@ class Provider(models.Model):
 
     def __str__(self):
         return self.nom
+
+    def get_assistant_policy(self) -> dict:
+        """Retourne les plafonds d'assistants et droit de delegation selon le palier."""
+        tier = (self.premium_tier or "standard").lower() if self.is_premium else "standard"
+        if tier == "gold":
+            return {
+                "tier": "gold",
+                "max_assistants": 5,
+                "can_delegate_senior": True,
+                "patron_required_for_apprentices": True,
+            }
+        if tier == "silver":
+            return {
+                "tier": "silver",
+                "max_assistants": 3,
+                "can_delegate_senior": False,
+                "patron_required_for_apprentices": True,
+            }
+        return {
+            "tier": "standard",
+            "max_assistants": 1,
+            "can_delegate_senior": False,
+            "patron_required_for_apprentices": True,
+        }
 
     # ── KYC : rétention & re-vérification ────────────────────────────────
     def purge_kyc_documents(self) -> bool:
@@ -635,6 +719,21 @@ class Reservation(models.Model):
         PENDING_ADMIN = "pending_admin", "En attente validation admin"
         VALIDATED = "validated", "Valide"
         REFUSED = "refused", "Refuse"
+
+    class MissionStatus(models.TextChoices):
+        """Machine a etats canonique unifiee exposee par l'API."""
+        DRAFT = "DRAFT", "Brouillon"
+        OPEN = "OPEN", "Ouverte"
+        QUOTE_SENT = "QUOTE_SENT", "Devis envoye"
+        ESCROW_FUNDED = "ESCROW_FUNDED", "Sequestre finance"
+        EN_ROUTE = "EN_ROUTE", "Artisan en route"
+        REASSIGNED = "REASSIGNED", "Reassignee H-30"
+        IN_PROGRESS = "IN_PROGRESS", "Intervention en cours"
+        PENDING_VALIDATION = "PENDING_VALIDATION", "Validation client 48h"
+        DISPUTED = "DISPUTED", "Litige ouvert (48h gelees)"
+        SETTLED = "SETTLED", "Soldee et cloturee"
+        CANCELLED_PENALTY = "CANCELLED_PENALTY", "Annulee avec penalite"
+        CANCELLED = "CANCELLED", "Annulee"
 
     reference = models.CharField(max_length=40, unique=True)
     title = models.CharField(max_length=200, blank=True, default="")
@@ -974,6 +1073,29 @@ class Reservation(models.Model):
         blank=True,
         related_name="reservations",
     )
+    team_mode = models.CharField(
+        max_length=20,
+        choices=[
+            ("solo", "Artisan seul"),
+            ("chef_equipe", "Chef d'equipe et assistants"),
+            ("escouade", "Escouade multi-artisans"),
+        ],
+        default="solo",
+        help_text="Organisation terrain : solo, chef d'equipe (wallet chef) ou escouade M2M (wallets individuels)",
+    )
+    assigned_providers = models.ManyToManyField(
+        "Provider",
+        through="MissionSquadMember",
+        blank=True,
+        related_name="squad_reservations",
+        help_text="Membres d'escouade multi-artisans assignes sur un grand chantier",
+    )
+    authorized_assistants = models.ManyToManyField(
+        "ProviderAssistant",
+        blank=True,
+        related_name="reservations",
+        help_text="Apprentis / assistants autorises visibles sur le QR Code groupe de cette mission",
+    )
     # B2B : rattachement éventuel à un site géré par un compte professionnel
     pro_site = models.ForeignKey(
         "ProSite",
@@ -1053,6 +1175,116 @@ class Reservation(models.Model):
         blank=True,
         help_text="Echeance 48h apres preuve de cloture avant liberation auto du sequestre",
     )
+    push_dispatch_sent_at = models.DateTimeField(null=True, blank=True)
+    push_acked_at = models.DateTimeField(null=True, blank=True)
+    push_fallback_sent_at = models.DateTimeField(null=True, blank=True)
+    h45_sms_fallback_sent_at = models.DateTimeField(null=True, blank=True)
+    offline_arrival_recorded_at = models.DateTimeField(null=True, blank=True)
+    offline_arrival_synced_at = models.DateTimeField(null=True, blank=True)
+    offline_closing_recorded_at = models.DateTimeField(null=True, blank=True)
+    offline_closing_synced_at = models.DateTimeField(null=True, blank=True)
+    offline_cash_recorded_at = models.DateTimeField(null=True, blank=True)
+    offline_cash_synced_at = models.DateTimeField(null=True, blank=True)
+    warranty_reintervention_requested_at = models.DateTimeField(null=True, blank=True)
+    warranty_reintervention_reason = models.CharField(max_length=255, blank=True, default="")
+    old_part_shown_in_video = models.BooleanField(
+        default=False,
+        help_text="Confirme que l'ancienne piece defectueuse figure dans la preuve de cloture (Ligne A > 0)",
+    )
+    old_part_proof_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="URL preuve photo/video de l'ancienne piece remise au client",
+    )
+    checkout_qr_verified = models.BooleanField(
+        default=False,
+        help_text="Double scan QR check-out TIME_SERVICE effectue au depart de l'intervenant",
+    )
+    checkout_qr_verified_at = models.DateTimeField(null=True, blank=True)
+    overtime_minutes = models.PositiveIntegerField(
+        default=0,
+        help_text="Minutes supplementaires calculees automatiquement au check-out TIME_SERVICE",
+    )
+    diagnostic_forfeited_to_provider_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Horodatage liberation du forfait diagnostic vers Wallet artisan (refus devis ou 24h)",
+    )
+    parent_mission = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="warranty_sub_missions",
+        help_text="Mission d'origine pour les sous-missions SAV / Garantie (0 FCFA client)",
+    )
+    # Tiers sur place & Option Haute Securite Diaspora
+    onsite_contact_name = models.CharField(max_length=120, blank=True, default="")
+    onsite_contact_phone = models.CharField(max_length=32, blank=True, default="")
+    onsite_pin_code = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        help_text="Code PIN a 4 chiffres transmis au tiers sur place (fallback QR code)",
+    )
+    onsite_pin_verified_at = models.DateTimeField(null=True, blank=True)
+    is_remote_owner = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Mode Haute Securite Diaspora (7 verrous : elite SENSIBLE_CASIER+TaskForce, 0 cash, 72h, video 360)",
+    )
+    access_mode = models.CharField(
+        max_length=24,
+        choices=[
+            ("", "Standard"),
+            ("ONSITE_PROXY", "Tiers present sur place"),
+            ("EMPTY_KEY_HANDOVER", "Maison vide / Decharge cles"),
+        ],
+        blank=True,
+        default="",
+    )
+    arrival_selfie_url = models.CharField(max_length=500, blank=True, default="")
+    before_photo_url = models.CharField(max_length=500, blank=True, default="")
+    video_before_url = models.CharField(max_length=500, blank=True, default="")
+    video_after_url = models.CharField(max_length=500, blank=True, default="")
+    key_handover_photo_url = models.CharField(max_length=500, blank=True, default="")
+    key_handover_signature_b64 = models.TextField(blank=True, default="")
+    key_handover_at = models.DateTimeField(null=True, blank=True)
+    key_return_photo_url = models.CharField(max_length=500, blank=True, default="")
+    key_return_signature_b64 = models.TextField(blank=True, default="")
+    key_return_at = models.DateTimeField(null=True, blank=True)
+    empty_house_consent_otp_verified_at = models.DateTimeField(null=True, blank=True)
+    # Dispatch Smart & Favori
+    favorite_provider = models.ForeignKey(
+        "Provider",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="favorite_priority_missions",
+    )
+    favorite_exclusivity_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    dispatch_mode = models.CharField(
+        max_length=28,
+        choices=[
+            ("STANDARD", "Standard"),
+            ("WAVE_B2C", "Dispatch en vagues (TECH_REPAIR)"),
+            ("COMPETITIVE_3_QUOTES", "3 Devis comparatifs max (PROJECT_MULTI_DAY)"),
+            ("FAVORITE_EXCLUSIVE", "Exclusivite Favori 15 min"),
+            ("REMOTE_DIASPORA", "Filtrage Elite Diaspora"),
+        ],
+        default="STANDARD",
+        db_index=True,
+    )
+    dispatch_wave = models.PositiveSmallIntegerField(default=1)
+    wave_next_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    max_competitive_quotes = models.PositiveSmallIntegerField(default=3)
+    voucher_discount_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    affiliate_code_used = models.CharField(max_length=24, blank=True, default="", db_index=True)
+    b2b_prepaid_debited = models.BooleanField(
+        default=False,
+        help_text="True une fois le montant debite du solde prepaye B2B a la cloture",
+    )
     # Motif d'annulation saisi par le client (stats admin + info presta).
     cancellation_reason = models.CharField(max_length=255, blank=True, default="")
     # Détail d'annulation (utilisés par CancellationService : règles de
@@ -1082,6 +1314,37 @@ class Reservation(models.Model):
     client_journal_updated_at = models.DateTimeField(blank=True, null=True)
     client_photos_avant = models.JSONField(blank=True, default=list)
     client_photos_apres = models.JSONField(blank=True, default=list)
+
+    @property
+    def mission_status(self) -> str:
+        """Retourne le statut canonique MissionStatus deduit de l'etat reel."""
+        if getattr(self, "dispute_ouverte", False):
+            return Reservation.MissionStatus.DISPUTED
+        st = self.statut or ""
+        if st in (Reservation.Status.CANCELLED, "Annulee", "Annulée"):
+            stage = (getattr(self, "cancellation_stage", "") or "").lower()
+            if stage in ("late_h30", "arrived_on_site", "after_start"):
+                return Reservation.MissionStatus.CANCELLED_PENALTY
+            return Reservation.MissionStatus.CANCELLED
+        if st in (Reservation.Status.DONE, "Terminee", "Terminée"):
+            if getattr(self, "funds_released_at", None) or getattr(self, "solde_valide", False) or getattr(self, "client_confirme_prestation_at", None):
+                return Reservation.MissionStatus.SETTLED
+            return Reservation.MissionStatus.PENDING_VALIDATION
+        if st in (Reservation.Status.WAITING_CLIENT, "En attente client"):
+            return Reservation.MissionStatus.PENDING_VALIDATION
+        if st in (Reservation.Status.INTERVENTION_EN_COURS, Reservation.Status.IN_PROGRESS, "En cours"):
+            return Reservation.MissionStatus.IN_PROGRESS
+        if getattr(self, "en_route_confirmed_at", None):
+            return Reservation.MissionStatus.EN_ROUTE
+        if getattr(self, "reassigned_ghost_count", 0) and not getattr(self, "en_route_confirmed_at", None) and not getattr(self, "intervention_started_at", None):
+            return Reservation.MissionStatus.REASSIGNED
+        if getattr(self, "acompte_valide", False):
+            return Reservation.MissionStatus.ESCROW_FUNDED
+        if st == Reservation.Status.DEVIS_ENVOYE:
+            return Reservation.MissionStatus.QUOTE_SENT
+        if st in (Reservation.Status.DEVIS_EN_COURS, Reservation.Status.VISITE_DIAGNOSTIC, Reservation.Status.DEMANDE_ENVOYEE, Reservation.Status.PENDING, "En attente"):
+            return Reservation.MissionStatus.OPEN
+        return Reservation.MissionStatus.OPEN
 
     def __str__(self):
         return self.reference
@@ -1202,6 +1465,8 @@ class Dispute(models.Model):
         REFUND = "Rembourser client", "Rembourser client"
         RELEASE = "Liberer paiement", "Liberer paiement"
         SPLIT = "Partage partiel", "Partage partiel"
+        REINTERVENTION = "Reintervention gratuite", "Re-intervention gratuite (garantie)"
+        GUARANTEE_INDEMNITY = "Indemnisation garantie", "Indemnisation fonds de garantie (< 24h)"
 
     reference = models.CharField(max_length=40, unique=True)
     motif = models.CharField(max_length=200)
@@ -1401,10 +1666,41 @@ class Category(models.Model):
         blank=True,
         help_text="Questions dynamiques posees au prestataire lors de son inscription dans ce metier.",
     )
+    class WorkflowTemplate(models.TextChoices):
+        TECH_REPAIR = "TECH_REPAIR", "Depannage & Pieces"
+        TIME_SERVICE = "TIME_SERVICE", "Service au temps / Personnel"
+        PROJECT_MULTI_DAY = "PROJECT_MULTI_DAY", "Chantier / Sur-mesure"
+        B2B_SLA = "B2B_SLA", "Urgence Task Force B2B"
+
     supports_sos = models.BooleanField(
         default=False,
         db_index=True,
         help_text="Eligible au depannage express BABIFIX SOS 24/7 (plomberie, electricite, serrurerie, climatisation).",
+    )
+    workflow_template = models.CharField(
+        max_length=24,
+        choices=WorkflowTemplate.choices,
+        default=WorkflowTemplate.TECH_REPAIR,
+        db_index=True,
+        help_text="Pilote dynamiquement le Kanban artisan, le KYC et le formulaire devis (Ligne A masquee sur TIME_SERVICE).",
+    )
+    min_price_guardrail = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Borne tarifaire plancher indicative en FCFA pour les pannes courantes",
+    )
+    max_price_guardrail = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Borne tarifaire plafond indicative en FCFA (justification requise au-dela de +60 %)",
+    )
+    preventive_reminder_months = models.PositiveSmallIntegerField(
+        default=6,
+        help_text="Delai par defaut du rappel preventif Carnet de Sante (en mois)",
     )
 
     class Meta:
@@ -1568,8 +1864,32 @@ class UserProfile(models.Model):
         PRESTATAIRE = "prestataire", "Prestataire"
         ADMIN = "admin", "Admin"
 
+    class AdminRbacRole(models.TextChoices):
+        NONE = "", "Standard"
+        KYC_AGENT = "KYC_AGENT", "Agent KYC (CNI / casiers uniquement)"
+        OPS_SUPPORT = "OPS_SUPPORT", "Support Ops (missions / litiges / Task Force)"
+        B2B_MANAGER = "B2B_MANAGER", "Manager B2B (comptes entreprises & SLA)"
+        FINANCE_COMPTA = "FINANCE_COMPTA", "Finance & Compta (Grand Livre / TVA)"
+        SUPER_ADMIN = "SUPER_ADMIN", "Super Admin (Validation 4 yeux)"
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="profile")
     role = models.CharField(max_length=20, choices=Role.choices)
+    admin_rbac_role = models.CharField(
+        max_length=24,
+        choices=AdminRbacRole.choices,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Role granulaire Back-Office (matrice RBAC et principe des 4 yeux)",
+    )
+    emergency_contact_phone = models.CharField(
+        max_length=24,
+        blank=True,
+        default="",
+        help_text="Telephone du contact d'urgence notifie par SMS lors d'un appui SOS Panic",
+    )
+    device_fingerprint = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    anonymized_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True)
     phone_e164 = models.CharField(max_length=24, blank=True, default="")
     country_code = models.CharField(max_length=5, blank=True, default="CI")
@@ -1581,6 +1901,12 @@ class UserProfile(models.Model):
     email_verify_token = models.CharField(
         max_length=80, blank=True, default="", db_index=True
     )
+    # Verification par telephone (OTP SMS / WhatsApp hashe)
+    phone_verified = models.BooleanField(default=False, db_index=True)
+    phone_otp_hash = models.CharField(max_length=128, blank=True, default="")
+    phone_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    phone_otp_attempts = models.PositiveSmallIntegerField(default=0)
+    phone_otp_channel = models.CharField(max_length=16, blank=True, default="sms")
     # Soft delete
     is_deleted = models.BooleanField(
         default=False,
@@ -1933,6 +2259,9 @@ class AdminAuditLog(models.Model):
     target_id = models.IntegerField(null=True, blank=True)
     target_label = models.CharField(max_length=200, blank=True, default="")
     details = models.JSONField(default=dict, blank=True)
+    old_value_json = models.JSONField(default=dict, blank=True)
+    new_value_json = models.JSONField(default=dict, blank=True)
+    client_ip = models.GenericIPAddressField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -2128,6 +2457,16 @@ class Devis(models.Model):
         decimal_places=2,
         default=0,
         help_text="Remise commerciale accordée au client (déduite de la main d'œuvre en priorité).",
+    )
+    guardrail_justification = models.TextField(
+        blank=True,
+        default="",
+        help_text="Justification obligatoire de l'artisan si le devis depasse +60 % du plafond de reference",
+    )
+    option_locked_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Verrouillage option agenda 2h pendant l'attente de validation/paiement client",
     )
     total_ttc = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     fournitures_mode = models.CharField(
@@ -2461,6 +2800,17 @@ class ProAccount(models.Model):
         default="",
         help_text="Canal WhatsApp Business Premium dedie au gestionnaire B2B",
     )
+    prepaid_cycle_initial_fcfa = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Montant du cycle prepaye B2B utilise pour calculer le seuil d'alerte 80 %",
+    )
+    threshold_80_alert_sent_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Horodatage d'alerte envoyee a 80 % de consommation du pack B2B",
+    )
     actif = models.BooleanField(default=True, db_index=True)
     jour_facturation = models.PositiveSmallIntegerField(
         default=1, help_text="Jour du mois où la facture groupée est émise (1-28)"
@@ -2745,8 +3095,32 @@ class PlatformConfig(models.Model):
     require_kyc_for_visibility = models.BooleanField(default=True)
     require_supervisor_interview = models.BooleanField(default=False)
     matching_radius_km = models.PositiveSmallIntegerField(default=25)
+    annulation_tardive_indemnite_fcfa = models.PositiveIntegerField(
+        default=3000,
+        help_text="Indemnite forfaitaire de deplacement due a l'artisan si annulation client >= H-30 ou sur place (FCFA).",
+    )
+    abonnement_grace_heures = models.PositiveSmallIntegerField(
+        default=48,
+        help_text="Periode de grace (heures) apres expiration d'un abonnement Pro avant retour Standard 18 %.",
+    )
+    b2b_prepaid_alert_pct = models.PositiveSmallIntegerField(
+        default=80,
+        help_text="Seuil d'alerte (%) de consommation du solde prepaye B2B.",
+    )
     support_phone = models.CharField(max_length=32, blank=True, default="+225 07 00 00 00 00")
     support_whatsapp = models.CharField(max_length=32, blank=True, default="+225 07 00 00 00 00")
+    payouts_frozen = models.BooleanField(
+        default=False,
+        help_text="Gel preventif automatique des retraits sortants lors d'un ecart de reconciliation >= seuil critique",
+    )
+    payouts_frozen_reason = models.CharField(max_length=255, blank=True, default="")
+    reconcile_critical_threshold_fcfa = models.PositiveIntegerField(
+        default=25000,
+        help_text="Seuil ecart reconciliation nocturne declenchant le gel des retraits (FCFA)",
+    )
+    remote_diaspora_escrow_hours = models.PositiveSmallIntegerField(default=72)
+    remote_diaspora_livekit_threshold_fcfa = models.PositiveIntegerField(default=25000)
+    hardware_default_rebate_pct = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("8.00"))
 
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -2879,6 +3253,7 @@ class HardwareDisbursement(models.Model):
     """Versement direct des fournitures Ligne A a une quincaillerie partenaire (0 % commission)."""
 
     class Statut(models.TextChoices):
+        READY_PICKUP = "ready_pickup", "Bon emis (retrait quincaillerie)"
         PENDING = "pending", "En attente facture"
         PAID = "paid", "Verse au fournisseur"
         CANCELLED = "cancelled", "Annule"
@@ -2893,6 +3268,34 @@ class HardwareDisbursement(models.Model):
         Devis, on_delete=models.SET_NULL, null=True, blank=True, related_name="hardware_disbursements"
     )
     amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    public_amount_fcfa = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Montant public facture au client sur Ligne A (0 % frais visibles)",
+    )
+    rebate_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Taux de retrocommission convenu avec la quincaillerie partenaire (5 a 10 %)",
+    )
+    rebate_margin_fcfa = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Marge nette conservee par BABIFIX sur la remise quincaillerie",
+    )
+    net_payable_store_fcfa = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Montant net a virer au magasin partenaire apres deduction remise",
+    )
+    bon_commande_ref = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    pickup_code = models.CharField(max_length=20, blank=True, default="", db_index=True)
+    pickup_verified_at = models.DateTimeField(null=True, blank=True)
+    bon_commande_payload = models.JSONField(default=dict, blank=True)
     facture_url = models.CharField(max_length=500, blank=True, default="")
     facture_ref = models.CharField(max_length=80, blank=True, default="")
     statut = models.CharField(max_length=20, choices=Statut.choices, default=Statut.PENDING)
@@ -2948,3 +3351,780 @@ class ProPrepaidTransaction(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class ProviderAssistant(models.Model):
+    """Apprenti ou technicien delegue rattache a un artisan (Chef d'equipe).
+
+    Regle metier :
+    - Standard (Gratuit) : max 1 apprenti, presence obligatoire du patron.
+    - Pro Silver : max 3 assistants, presence obligatoire du Chef d'equipe.
+    - Pro Gold : max 5 assistants + delegation senior autonome (propre QR + sous-compte).
+    """
+
+    class Role(models.TextChoices):
+        APPRENTI = "APPRENTI", "Apprenti (presence patron obligatoire)"
+        DELEGUE_SENIOR = "DELEGUE_SENIOR", "Technicien Senior Delegue (Pro Gold)"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "En attente validation Admin"
+        APPROVED = "APPROVED", "Approuve"
+        REJECTED = "REJECTED", "Rejete"
+        REVOKED = "REVOKED", "Revoque"
+
+    provider = models.ForeignKey(
+        Provider,
+        on_delete=models.CASCADE,
+        related_name="assistants",
+        help_text="Artisan Chef d'equipe titulaire",
+    )
+    full_name = models.CharField(max_length=160)
+    cni_number = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text="Numero CNI interne (jamais expose sur le QR public)",
+    )
+    cni_recto_url = models.TextField(blank=True, default="")
+    photo_url = models.TextField(blank=True, default="")
+    phone = models.CharField(max_length=32, blank=True, default="")
+    role = models.CharField(
+        max_length=24,
+        choices=Role.choices,
+        default=Role.APPRENTI,
+    )
+    delegated_user = models.OneToOneField(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="delegated_assistant_profile",
+        help_text="Sous-compte verifie pour technicien senior delegue (Pro Gold uniquement)",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    rejection_reason = models.CharField(max_length=255, blank=True, default="")
+    approved_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.full_name} ({self.get_role_display()})"
+
+
+class MissionSquadMember(models.Model):
+    """Membre d'une Escouade Babifix (chantier multi-artisans ManyToMany).
+
+    Chaque membre scanne son propre QR Code a l'entree et recoit son forfait
+    ou sa quote-part directement sur son Wallet individuel.
+    """
+
+    class Role(models.TextChoices):
+        CHEF = "CHEF", "Chef d'equipe"
+        MEMBRE = "MEMBRE", "Artisan escouade"
+
+    reservation = models.ForeignKey(
+        Reservation,
+        on_delete=models.CASCADE,
+        related_name="squad_members",
+    )
+    provider = models.ForeignKey(
+        Provider,
+        on_delete=models.CASCADE,
+        related_name="squad_missions",
+    )
+    role = models.CharField(
+        max_length=16,
+        choices=Role.choices,
+        default=Role.MEMBRE,
+    )
+    forfait_fcfa = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Forfait fixe en FCFA attribue a cet artisan sur le chantier",
+    )
+    quote_part_pct = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        help_text="Quote-part en % du net chantier si aucun forfait fixe",
+    )
+    arrival_qr_token = models.CharField(max_length=120, blank=True, default="")
+    arrival_qr_verified = models.BooleanField(default=False)
+    arrival_qr_verified_at = models.DateTimeField(null=True, blank=True)
+    wallet_credited_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    wallet_credited_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = (("reservation", "provider"),)
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.reservation.reference} · {self.provider.nom} ({self.role})"
+
+
+class DigitalContract(models.Model):
+    """Moteur unique de contrats numeriques avec valeur probante (OTP SMS + tactile + PDF).
+
+    Trois types pris en charge :
+    - B2C_ARTISAN : contrat initial artisan
+    - B2B_TASK_FORCE : avenant declenche automatiquement des activation TASK_FORCE_B2B
+    - B2B_CLIENT : contrat Pack Prepaye B2B envoye par lien securise avant 1er paiement
+    """
+
+    class ContractType(models.TextChoices):
+        B2C_ARTISAN = "B2C_ARTISAN", "Contrat Artisan B2C"
+        B2B_TASK_FORCE = "B2B_TASK_FORCE", "Avenant Task Force B2B"
+        B2B_CLIENT = "B2B_CLIENT", "Contrat Pack Prepaye B2B"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "En attente de signature"
+        SIGNED = "SIGNED", "Signe"
+        SUPERSEDED = "SUPERSEDED", "Remplace par nouvelle version"
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    user = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="digital_contracts",
+    )
+    provider = models.ForeignKey(
+        Provider,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="digital_contracts",
+    )
+    pro_account = models.ForeignKey(
+        ProAccount,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="digital_contracts",
+    )
+    contract_type = models.CharField(
+        max_length=24,
+        choices=ContractType.choices,
+        db_index=True,
+    )
+    version = models.CharField(max_length=16, default="1.0")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    signing_token = models.CharField(
+        max_length=96,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Jeton haute entropie pour acces direct securise au contrat B2B entreprise",
+    )
+    clauses_snapshot = models.JSONField(default=list, blank=True)
+    signer_name = models.CharField(max_length=160, blank=True, default="")
+    signer_phone = models.CharField(max_length=32, blank=True, default="")
+    signer_email = models.EmailField(blank=True, default="")
+    ip_address = models.CharField(max_length=64, blank=True, default="")
+    otp_hash = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        help_text="Condensat HMAC-SHA256 du code OTP SMS valide a la signature",
+    )
+    otp_challenge_hash = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        help_text="Empreinte HMAC-SHA256 du code OTP en attente de validation",
+    )
+    otp_expires_at = models.DateTimeField(null=True, blank=True)
+    otp_attempts = models.PositiveSmallIntegerField(default=0)
+    otp_verified_at = models.DateTimeField(null=True, blank=True)
+    signature_strokes_json = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Traces tactiles vectorielles de la signature manuscrite",
+    )
+    signature_png_b64 = models.TextField(
+        blank=True,
+        default="",
+        help_text="Rendu PNG base64 de la signature manuscrite",
+    )
+    document_hash = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        help_text="Empreinte SHA-256 du contrat fige et de ses metadonnees de signature",
+    )
+    pdf_relative_path = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="Chemin relatif prive sous MEDIA_ROOT vers le PDF verrouille archive",
+    )
+    sent_at = models.DateTimeField(null=True, blank=True)
+    signed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.reference} ({self.contract_type} · {self.status})"
+
+
+class CalendarBlock(models.Model):
+    """Blocage d'agenda artisan : manuel, option devis 2h, B2C, B2B, SAV et tampon trajet."""
+
+    class BlockType(models.TextChoices):
+        MANUAL = "MANUAL", "Creneau personnel bloque"
+        OPTION_2H = "OPTION_2H", "Option devis posee (verrouillage 2h)"
+        CONFIRMED_B2C = "CONFIRMED_B2C", "Mission B2C confirmee"
+        CONFIRMED_B2B = "CONFIRMED_B2B", "Mission B2B Task Force prioritaire"
+        SAV = "SAV", "Mission SAV / Garantie"
+        BUFFER = "BUFFER", "Temps tampon de trajet automatique"
+
+    class ColorCode(models.TextChoices):
+        GREEN = "green", "Vert (Disponible)"
+        BLUE = "blue", "Bleu (B2C confirmee)"
+        PURPLE_GOLD = "purple_gold", "Violet / Or (B2B Task Force)"
+        ORANGE = "orange", "Orange (Option 2h)"
+        RED = "red", "Rouge (SAV / Blocage manuel)"
+        GRAY_BUFFER = "gray_buffer", "Gris hachure (Tampon trajet)"
+
+    provider = models.ForeignKey(
+        Provider,
+        on_delete=models.CASCADE,
+        related_name="calendar_blocks",
+    )
+    reservation = models.ForeignKey(
+        Reservation,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="calendar_blocks",
+    )
+    devis = models.ForeignKey(
+        Devis,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="calendar_blocks",
+    )
+    block_type = models.CharField(
+        max_length=20,
+        choices=BlockType.choices,
+        default=BlockType.MANUAL,
+        db_index=True,
+    )
+    color_code = models.CharField(
+        max_length=20,
+        choices=ColorCode.choices,
+        default=ColorCode.RED,
+    )
+    title = models.CharField(max_length=160, blank=True, default="")
+    start_at = models.DateTimeField(db_index=True)
+    end_at = models.DateTimeField(db_index=True)
+    buffer_minutes = models.PositiveSmallIntegerField(
+        default=30,
+        help_text="Tampon automatique avant/apres intervention (30 a 45 min)",
+    )
+    notes = models.CharField(max_length=255, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["start_at"]
+
+    def __str__(self):
+        return f"CalendarBlock({self.provider_id} · {self.block_type} · {self.start_at})"
+
+
+class MissionAmendment(models.Model):
+    """Avenant sur place pendant IN_PROGRESS avec preuve photo/video et accord client."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "En attente validation client"
+        APPROVED = "APPROVED", "Valide et ajoute au sequestre"
+        REJECTED = "REJECTED", "Refuse par le client"
+
+    reservation = models.ForeignKey(
+        Reservation,
+        on_delete=models.CASCADE,
+        related_name="amendments",
+    )
+    provider = models.ForeignKey(
+        Provider,
+        on_delete=models.CASCADE,
+        related_name="mission_amendments",
+    )
+    description = models.CharField(max_length=255, blank=True, default="")
+    line_a_parts = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Ligne A additionnelle pieces/fournitures (0 % commission)",
+    )
+    line_b_labor = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Ligne B additionnelle main d'oeuvre",
+    )
+    proof_media_url = models.CharField(
+        max_length=500,
+        help_text="Photo ou video obligatoire montrant la piece ou panne supplementaire",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    hardware_disbursement = models.ForeignKey(
+        "HardwareDisbursement",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="amendments",
+    )
+    responded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Amendment #{self.id} ({self.status} · Res {self.reservation_id})"
+
+
+class WarrantyClaim(models.Model):
+    """Demande SAV / Garantie 7 a 14 jours avec priorite 4h a l'artisan initial."""
+
+    class Status(models.TextChoices):
+        PENDING_ORIGINAL = "PENDING_ORIGINAL", "En attente reponse artisan initial (4h)"
+        ACCEPTED_ORIGINAL = "ACCEPTED_ORIGINAL", "Acceptee par l'artisan initial"
+        REASSIGNED = "REASSIGNED", "Reassignee (fonds garantie interne)"
+        RESOLVED = "RESOLVED", "Cloturee / Resolu"
+        REJECTED = "REJECTED", "Rejetee"
+
+    parent_mission = models.ForeignKey(
+        Reservation,
+        on_delete=models.CASCADE,
+        related_name="warranty_claims",
+    )
+    replacement_mission = models.OneToOneField(
+        Reservation,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="origin_warranty_claim",
+    )
+    client_user = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="warranty_claims",
+    )
+    original_provider = models.ForeignKey(
+        Provider,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="warranty_claims_original",
+    )
+    assigned_provider = models.ForeignKey(
+        Provider,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="warranty_claims_assigned",
+    )
+    description = models.TextField(blank=True, default="")
+    proof_video_url = models.CharField(
+        max_length=500,
+        help_text="Preuve video de la panne recurrente dans la fenetre de garantie",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.PENDING_ORIGINAL,
+        db_index=True,
+    )
+    deadline_at = models.DateTimeField(
+        db_index=True,
+        help_text="Echeance 4h pour reponse de l'artisan initial",
+    )
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    reassigned_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    funded_by_guarantee_pool = models.BooleanField(default=False)
+    guarantee_amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    penalty_amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"WarrantyClaim #{self.id} ({self.status} · Res {self.parent_mission_id})"
+
+
+class ClientRiskProfile(models.Model):
+    """Score risque client bilaterale : desactive Cash si >= 2 mauvaise foi, suspend si grave."""
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="risk_profile",
+    )
+    phone_key = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    bad_faith_count = models.PositiveIntegerField(default=0)
+    grave_report_count = models.PositiveIntegerField(default=0)
+    average_rating = models.FloatField(default=5.0)
+    rating_count = models.PositiveIntegerField(default=0)
+    cash_disabled = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Retire automatiquement l'option Cash (paiement 100 % digital requis)",
+    )
+    suspended = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Suspension compte suite signalement grave (securite/arnaque)",
+    )
+    last_incident_reason = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return f"ClientRiskProfile({self.user_id} · cash_disabled={self.cash_disabled} · suspended={self.suspended})"
+
+
+class SurgePricingRule(models.Model):
+    """Regles de majoration dynamique Ligne B uniquement (Nuit, Dimanches/Feries CI, Express < 2h)."""
+
+    class RuleType(models.TextChoices):
+        NIGHT = "NIGHT", "Tarif Nuit (20h00 - 07h00)"
+        WEEKEND = "WEEKEND", "Dimanches"
+        HOLIDAY_CI = "HOLIDAY_CI", "Jours feries Cote d'Ivoire"
+        EXPRESS_2H = "EXPRESS_2H", "Urgence Express (< 2h)"
+
+    name = models.CharField(max_length=120)
+    rule_type = models.CharField(max_length=20, choices=RuleType.choices, db_index=True)
+    start_hour = models.PositiveSmallIntegerField(default=20)
+    end_hour = models.PositiveSmallIntegerField(default=7)
+    holiday_dates_csv = models.TextField(
+        blank=True,
+        default="",
+        help_text="Dates YYYY-MM-DD ou MM-DD separees par des virgules (ex: 01-01,05-01,08-07,11-15,12-25)",
+    )
+    multiplier_pct = models.PositiveSmallIntegerField(
+        default=30,
+        help_text="Pourcentage de majoration sur Ligne B seule (ex: 30 = +30 %)",
+    )
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["rule_type", "-multiplier_pct"]
+
+    def __str__(self):
+        return f"{self.name} (+{self.multiplier_pct} % sur Ligne B)"
+
+
+class AffiliatePartner(models.Model):
+    """Programme Gardiens, Concierges & Syndics sans application lourde (Wave post-SETTLED)."""
+
+    name = models.CharField(max_length=120)
+    role_label = models.CharField(max_length=40, default="Gardien")
+    residence_name = models.CharField(max_length=160, blank=True, default="")
+    phone_wave = models.CharField(max_length=32, db_index=True)
+    short_code = models.CharField(max_length=20, unique=True, db_index=True)
+    qr_payload = models.CharField(max_length=255, blank=True, default="")
+    bonus_fcfa = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1500"))
+    tenant_discount_fcfa = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1000"))
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.name} ({self.short_code} · {self.phone_wave})"
+
+
+class AffiliateReferralPayout(models.Model):
+    """Prime Gardien declenchee uniquement sur 1ere mission SETTLED d'un nouveau locataire."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "En attente cloture SETTLED"
+        PAID = "PAID", "Verse sur Wave"
+        BLOCKED_FRAUD = "BLOCKED_FRAUD", "Bloque (anti auto-parrainage)"
+
+    affiliate = models.ForeignKey(AffiliatePartner, on_delete=models.CASCADE, related_name="payouts")
+    reservation = models.OneToOneField(Reservation, on_delete=models.CASCADE, related_name="affiliate_payout")
+    client_user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="affiliate_referrals")
+    client_phone = models.CharField(max_length=32, blank=True, default="")
+    client_ip = models.GenericIPAddressField(null=True, blank=True)
+    client_device_id = models.CharField(max_length=128, blank=True, default="")
+    amount_fcfa = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1500"))
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    wave_tx_ref = models.CharField(max_length=80, blank=True, default="")
+    paid_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class SeasonalBundle(models.Model):
+    """Forfaits saisonniers B2C prepayes pour heures creuses (6 a 12 mois)."""
+
+    title = models.CharField(max_length=160)
+    description = models.TextField(blank=True, default="")
+    category = models.ForeignKey(Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="seasonal_bundles")
+    price_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    normal_price_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_coupons = models.PositiveSmallIntegerField(default=3)
+    validity_months = models.PositiveSmallIntegerField(default=6)
+    offpeak_only = models.BooleanField(default=True, help_text="Reservable uniquement Mar-Jeu 09h-15h")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class SeasonalBundleSubscription(models.Model):
+    """Portefeuille de coupons saisonniers achetes par un client."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="seasonal_subscriptions")
+    bundle = models.ForeignKey(SeasonalBundle, on_delete=models.PROTECT, related_name="subscriptions")
+    remaining_coupons = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField(db_index=True)
+    paid_ref = models.CharField(max_length=80, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class PropertyEquipmentLog(models.Model):
+    """Carnet de Sante du Logement avec rappels preventifs automatiques M+4 / M+6."""
+
+    client_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="equipment_logs")
+    address_label = models.CharField(max_length=255, blank=True, default="")
+    category = models.ForeignKey(Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="equipment_logs")
+    equipment_label = models.CharField(max_length=160)
+    last_mission = models.ForeignKey(Reservation, null=True, blank=True, on_delete=models.SET_NULL, related_name="equipment_logs")
+    favorite_provider = models.ForeignKey(Provider, null=True, blank=True, on_delete=models.SET_NULL, related_name="logged_equipments")
+    parts_replaced = models.CharField(max_length=255, blank=True, default="")
+    serviced_at = models.DateTimeField(default=timezone.now)
+    next_reminder_at = models.DateTimeField(db_index=True)
+    reminded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-serviced_at"]
+
+
+class LiveTrackingSession(models.Model):
+    """Suivi GPS temps reel borne strictement a EN_ROUTE -> scan QR arrivee + lien public ephemere."""
+
+    reservation = models.OneToOneField(Reservation, on_delete=models.CASCADE, related_name="live_tracking")
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="live_tracking_sessions")
+    public_share_token = models.CharField(max_length=64, unique=True, db_index=True)
+    last_lat = models.FloatField(null=True, blank=True)
+    last_lon = models.FloatField(null=True, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+
+class LedgerEntry(models.Model):
+    """Grand Livre comptable immuable en partie double (append-only, aucune suppression/modification)."""
+
+    class AccountCode(models.TextChoices):
+        BANK_GENIUSPAY = "BANK_GENIUSPAY", "Banque / Solde GeniusPay"
+        ESCROW_ACTIVE = "ESCROW_ACTIVE", "Sequestres actifs"
+        PROVIDER_WALLET = "PROVIDER_WALLET", "Wallets Artisans"
+        B2B_PREPAID = "B2B_PREPAID", "Soldes Packs B2B"
+        HARDWARE_PAYABLE = "HARDWARE_PAYABLE", "Du Quincailleries"
+        GUARANTEE_POOL = "GUARANTEE_POOL", "Fonds de Garantie"
+        BABIFIX_REVENUE = "BABIFIX_REVENUE", "Revenus nets BABIFIX"
+
+    entry_group_ref = models.CharField(max_length=64, db_index=True)
+    account_code = models.CharField(max_length=32, choices=AccountCode.choices, db_index=True)
+    debit_fcfa = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    credit_fcfa = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    reservation = models.ForeignKey(Reservation, null=True, blank=True, on_delete=models.SET_NULL, related_name="ledger_entries")
+    actor_user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="ledger_entries")
+    note = models.CharField(max_length=255, blank=True, default="")
+    is_reversal = models.BooleanField(default=False)
+    reverses_entry = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reversals")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValueError("LedgerEntry est immuable : creez une ecriture d'extourne au lieu de modifier.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("LedgerEntry est immuable : suppression strictement interdite (utilisez extourne).")
+
+
+class FinancialReconciliationLog(models.Model):
+    """Journal nocturne de reconciliation automatique Grand Livre vs Banque/GeniusPay."""
+
+    reconciled_date = models.DateField(db_index=True)
+    bank_balance_fcfa = models.DecimalField(max_digits=14, decimal_places=2)
+    ledger_expected_fcfa = models.DecimalField(max_digits=14, decimal_places=2)
+    discrepancy_fcfa = models.DecimalField(max_digits=14, decimal_places=2)
+    payouts_frozen = models.BooleanField(default=False)
+    alert_sent = models.BooleanField(default=False)
+    details_json = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class PendingFinancialApproval(models.Model):
+    """Principe des 4 yeux : proposition OPS/FINANCE + validation finale SUPER_ADMIN distinct."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "En attente validation 4 yeux"
+        APPROVED = "APPROVED", "Approuvee et executee"
+        REJECTED = "REJECTED", "Rejetee"
+
+    action_type = models.CharField(max_length=40)
+    target_ref = models.CharField(max_length=80, db_index=True)
+    amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    reason = models.TextField(blank=True, default="")
+    proposed_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="proposed_approvals")
+    approved_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="decided_approvals")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class SOSPanicAlert(models.Model):
+    """Bouton d'urgence securite 3s pendant IN_PROGRESS (alerte rouge Ops + SMS contact d'urgence)."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Alerte active"
+        ACKNOWLEDGED = "ACKNOWLEDGED", "Prise en charge Ops"
+        RESOLVED = "RESOLVED", "Cloturee"
+
+    reservation = models.ForeignKey(Reservation, on_delete=models.CASCADE, related_name="sos_panic_alerts")
+    triggered_by_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="sos_panic_alerts")
+    triggered_by_role = models.CharField(max_length=20, default="client")
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    emergency_sms_sent_to = models.CharField(max_length=32, blank=True, default="")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN, db_index=True)
+    notes = models.TextField(blank=True, default="")
+    resolved_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="resolved_sos_panic")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class WalletVoucher(models.Model):
+    """Avoirs commerciaux et codes promo controles (30 jours sur Ligne B seule)."""
+
+    code = models.CharField(max_length=32, unique=True, db_index=True)
+    client_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="wallet_vouchers")
+    amount_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    remaining_fcfa = models.DecimalField(max_digits=12, decimal_places=2)
+    line_b_only = models.BooleanField(default=True)
+    issued_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="issued_vouchers")
+    reason = models.CharField(max_length=255, blank=True, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    is_used = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class LeakageRiskReport(models.Model):
+    """Audit hebdomadaire anti-contournement (ratio appels/chats sans conversion + regex + EN_ROUTE cancel)."""
+
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="leakage_reports")
+    period_end = models.DateField(db_index=True)
+    calls_count = models.PositiveIntegerField(default=0)
+    cancelled_after_contact_count = models.PositiveIntegerField(default=0)
+    en_route_cancelled_count = models.PositiveIntegerField(default=0)
+    regex_evasion_hits = models.PositiveIntegerField(default=0)
+    risk_score = models.PositiveSmallIntegerField(default=0)
+    flagged = models.BooleanField(default=False, db_index=True)
+    details_json = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-risk_score", "-created_at"]
+
+
+class DiasporaWatchSubscription(models.Model):
+    """Pack Veille & Entretien Diaspora (30 000 - 50 000 FCFA/mois : 1 visite preventive + rapport PDF/videos)."""
+
+    owner_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="diaspora_watches")
+    property_label = models.CharField(max_length=160)
+    address_label = models.CharField(max_length=255)
+    onsite_proxy_name = models.CharField(max_length=120, blank=True, default="")
+    onsite_proxy_phone = models.CharField(max_length=32, blank=True, default="")
+    monthly_fee_fcfa = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("35000"))
+    cadence = models.CharField(max_length=20, choices=[("monthly", "Mensuel"), ("quarterly", "Trimestriel")], default="monthly")
+    is_active = models.BooleanField(default=True, db_index=True)
+    next_visit_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class DiasporaWatchVisitReport(models.Model):
+    """Rapport mensuel de visite preventive Diaspora (PDF + videos horodatees)."""
+
+    subscription = models.ForeignKey(DiasporaWatchSubscription, on_delete=models.CASCADE, related_name="visit_reports")
+    assigned_provider = models.ForeignKey(Provider, null=True, blank=True, on_delete=models.SET_NULL, related_name="diaspora_reports")
+    checklist_json = models.JSONField(default=dict, blank=True)
+    video_urls = models.JSONField(default=list, blank=True)
+    pdf_relative_path = models.CharField(max_length=255, blank=True, default="")
+    summary = models.TextField(blank=True, default="")
+    visited_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-visited_at"]

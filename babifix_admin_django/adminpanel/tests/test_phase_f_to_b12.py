@@ -332,8 +332,8 @@ class CancellationTest(_Base):
         self.assertEqual(r.penalty_pct, 0)
         self.assertEqual(r.refund_owed_fcfa, 0)
 
-    def test_client_cancel_after_accept_mobile_10pct_penalty(self):
-        # Devis accepté, acompte mobile versé, intervention pas démarrée.
+    def test_client_cancel_before_h30_full_refund(self):
+        # Devis accepté, acompte mobile versé, annulation > H-30 avant arrivée : remboursement intégral.
         self._make_devis(Decimal("20000"))
         self.res.payment_type = Reservation.PaymentType.MOBILE_MONEY
         self.res.acompte_valide = True
@@ -343,16 +343,9 @@ class CancellationTest(_Base):
         r = CancellationService.cancel(self.res, by="CLIENT", motif="changement plan")
         self.assertTrue(r.ok)
         self.assertEqual(r.stage, "after_accept")
-        self.assertEqual(r.penalty_pct, 10)
-        # 90% remboursement attendu
-        self.assertEqual(r.refund_owed_fcfa, 18000.0)
-        # 10% partagé pro-rata commission/net
-        self.assertGreater(r.platform_revenue_fcfa, 0)
-        self.assertGreater(r.presta_credited_fcfa, 0)
-        # Cumul = 2000 FCFA (10%)
-        self.assertAlmostEqual(
-            r.platform_revenue_fcfa + r.presta_credited_fcfa, 2000.0, delta=1.0
-        )
+        self.assertEqual(r.penalty_pct, 0)
+        self.assertEqual(r.refund_owed_fcfa, 20000.0)
+        self.assertEqual(r.presta_credited_fcfa, 0.0)
 
     def test_prestataire_cancel_after_accept_full_refund(self):
         self._make_devis(Decimal("20000"))
@@ -366,18 +359,21 @@ class CancellationTest(_Base):
         self.assertEqual(r.penalty_pct, 0)
         self.assertEqual(r.refund_owed_fcfa, 20000.0)
 
-    def test_client_cancel_after_start_mobile_50_50(self):
+    def test_client_cancel_arrived_or_started_fixed_travel_indemnity(self):
         self._make_devis(Decimal("20000"))
         self.res.payment_type = Reservation.PaymentType.MOBILE_MONEY
         self.res.acompte_valide = True
         self.res.montant_verse = Decimal("20000")
         self.res.statut = Reservation.Status.INTERVENTION_EN_COURS
+        self.res.arrival_qr_verified = True
         self.res.save()
 
         r = CancellationService.cancel(self.res, by="CLIENT")
-        self.assertEqual(r.stage, "after_start")
-        self.assertEqual(r.penalty_pct, 50)
-        self.assertEqual(r.refund_owed_fcfa, 10000.0)
+        self.assertTrue(r.ok)
+        self.assertEqual(r.stage, "arrived_on_site")
+        # Indemnite forfaitaire 3 000 FCFA pour l'artisan, reste 17 000 FCFA rembourse au client
+        self.assertEqual(r.presta_credited_fcfa, 3000.0)
+        self.assertEqual(r.refund_owed_fcfa, 17000.0)
 
     def test_cancel_after_completion_refused(self):
         self.res.statut = "Terminee"

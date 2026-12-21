@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 
 import '../../shared/error_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
+import '../../shared/services/haptics_service.dart';
+import '../../shared/services/offline_mission_queue.dart';
 
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
@@ -21,9 +23,11 @@ import '../../shared/widgets/payment_method_logo.dart';
 import '../../shared/widgets/babifix_voice_note.dart';
 import '../../shared/widgets/inline_problem_video_player.dart';
 import '../../services/babifix_api.dart' show MediaApi, DevisApi;
+import '../../services/lot2a_api.dart';
 import '../dashboard/floating_nav_bar.dart'
     show babifixReservationsTick, babifixOpenReservationRef, babifixNewRequestsCount;
 import 'devis_kanban_editor_screen.dart';
+import 'lot2a_pro_widgets.dart';
 import 'rate_client_screen.dart';
 import 'request_detail_screen.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
@@ -47,13 +51,17 @@ class _RequestsScreenState extends State<RequestsScreen> {
   String? _selectedBucket;
   bool _expandCompleted = false;
   bool _expandRefused = false;
+  bool _urgentOnline = false;
+  List<String> _dynamicKanbanCols = const [];
   final Set<String> _expandedRefs = <String>{};
+  final Set<String> _decidingRefs = <String>{};
 
   @override
   void initState() {
     super.initState();
     items = <_RequestItem>[];
     _initSession();
+    _loadKanbanConfig();
     // Rafraichissement pilote par WebSocket + polling central (main.dart) via
     // babifixReservationsTick : evite le double polling simultane.
     babifixReservationsTick.addListener(_onReservationsTick);
@@ -67,6 +75,21 @@ class _RequestsScreenState extends State<RequestsScreen> {
 
   void _onReservationsTick() {
     if (mounted && !loading) _loadRequests(silent: true);
+  }
+
+  Future<void> _loadKanbanConfig() async {
+    try {
+      final cfg = await Lot2aProApi.fetchKanbanConfig();
+      final spec = cfg['spec'];
+      if (spec is Map && mounted) {
+        final cols = (spec['columns'] as List? ?? []).map((e) => '$e').toList();
+        setState(() => _dynamicKanbanCols = cols);
+      }
+      final cal = await Lot2aProApi.fetchCalendar(view: 'day');
+      if (mounted) {
+        setState(() => _urgentOnline = cal['is_urgent_online'] == true);
+      }
+    } catch (_) {}
   }
 
   /// Ouvre le détail de la réservation dont la référence a été demandée via une
@@ -225,30 +248,34 @@ class _RequestsScreenState extends State<RequestsScreen> {
     final refused = items.where((e) => e.status == 'refused').toList();
 
     final total = items.length;
+    final col0Label = _dynamicKanbanCols.isNotEmpty ? _dynamicKanbanCols[0] : 'Nouveau';
+    final col1Label = _dynamicKanbanCols.length > 1 ? _dynamicKanbanCols[1] : 'Devis';
+    final col2Label = _dynamicKanbanCols.length > 2 ? _dynamicKanbanCols[2] : 'En cours';
+    final col3Label = _dynamicKanbanCols.isNotEmpty ? _dynamicKanbanCols.last : 'Terminé';
     final steps = [
       _KanbanStep(
-        label: 'Nouveau',
+        label: col0Label,
         count: pending.length,
         icon: Icons.notifications_active_rounded,
         color: pending.isNotEmpty ? const Color(0xFF38BDF8) : const Color(0xFF475569),
         bucket: 'pending',
       ),
       _KanbanStep(
-        label: 'Devis',
+        label: col1Label,
         count: devisPending.length + devisSent.length,
         icon: Icons.request_quote_rounded,
         color: (devisPending.isNotEmpty || devisSent.isNotEmpty) ? const Color(0xFF60A5FA) : const Color(0xFF475569),
         bucket: 'devis',
       ),
       _KanbanStep(
-        label: 'En cours',
+        label: col2Label,
         count: active.length,
         icon: Icons.build_rounded,
         color: active.isNotEmpty ? const Color(0xFF7C3AED) : const Color(0xFF475569),
         bucket: 'active',
       ),
       _KanbanStep(
-        label: 'Terminé',
+        label: col3Label,
         count: completed.length,
         icon: Icons.task_alt_rounded,
         color: completed.isNotEmpty ? const Color(0xFF22C55E) : const Color(0xFF475569),
@@ -310,6 +337,32 @@ class _RequestsScreenState extends State<RequestsScreen> {
             ),
             centerTitle: true,
           ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+              child: SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                dense: true,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                tileColor: _urgentOnline
+                    ? const Color(0xFF22C55E).withValues(alpha: 0.12)
+                    : Colors.transparent,
+                value: _urgentOnline,
+                title: const Text(
+                  'Disponible en Urgence (< 2h)',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                ),
+                onChanged: (v) async {
+                  setState(() => _urgentOnline = v);
+                  try {
+                    final okVal = await Lot2aProApi.toggleUrgentOnline(v);
+                    if (mounted) setState(() => _urgentOnline = okVal);
+                  } catch (_) {}
+                },
+              ),
+            ),
+          ),
+          const SliverToBoxAdapter(child: ProWarrantyClaimsBanner()),
           SliverToBoxAdapter(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -774,6 +827,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
           sosFeeFcfa: it.sosFeeFcfa,
           sosSector: it.sosSector,
           sosUnclaimed: it.sosUnclaimed,
+          hardwarePickup: it.hardwarePickup,
         ),
       ),
     ).then((_) => _loadRequests());
@@ -2125,6 +2179,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
                 DateTime.tryParse('${e['intervention_started_at'] ?? ''}')?.toLocal(),
             prestationTermineeAt:
                 DateTime.tryParse('${e['prestation_terminee_at'] ?? ''}')?.toLocal(),
+            hardwarePickup: (e['hardware_pickup'] is Map)
+                ? Map<String, dynamic>.from(e['hardware_pickup'] as Map)
+                : null,
           );
         }).toList();
         // SOS actifs tout en haut, puis recence
@@ -2214,13 +2271,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
       builder: (_) => const AlertDialog(
         content: Row(
           children: [
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2.5),
-            ),
+            BabifixRingLoader.orange(size: 20),
             SizedBox(width: 16),
-            Expanded(child: Text('Confirmation de la visite…')),
+            Expanded(child: Text('Confirmation de la visite...')),
           ],
         ),
       ),
@@ -2244,6 +2297,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   }
 
   Future<void> _decide(_RequestItem item, String decision) async {
+    if (_decidingRefs.contains(item.reference)) return;
     if (decision == 'accept' &&
         BabifixRemoteConfig.instance.current.maintenance) {
       if (mounted) {
@@ -2256,6 +2310,16 @@ class _RequestsScreenState extends State<RequestsScreen> {
       }
       return;
     }
+
+    final prevApiStatus = item.apiStatus;
+    final prevStatus = item.status;
+    final optimisticStatus = decision == 'accept' ? 'DEVIS_EN_COURS' : 'Annulee';
+    HapticsService.medium();
+    setState(() {
+      _decidingRefs.add(item.reference);
+      _applyStatusFromApi(item, optimisticStatus);
+    });
+
     try {
       final res = await babifixAuthPost(
         '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/decision',
@@ -2263,11 +2327,10 @@ class _RequestsScreenState extends State<RequestsScreen> {
       );
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
-        final st =
-            '${body['status'] ?? (decision == 'accept' ? 'DEVIS_EN_COURS' : 'Annulee')}';
+        final st = '${body['status'] ?? optimisticStatus}';
         setState(() => _applyStatusFromApi(item, st));
 
-        // Si acceptation → rediriger directement vers le nouvel éditeur Kanban
+        // Si acceptation -> rediriger directement vers le nouvel editeur Kanban
         if (decision == 'accept') {
           if (!mounted) return;
           await Navigator.of(context).push<void>(
@@ -2283,16 +2346,38 @@ class _RequestsScreenState extends State<RequestsScreen> {
             ),
           );
           if (mounted) _loadRequests();
+        } else {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.info,
+            message: 'Demande refusée.',
+          );
         }
+      } else if (mounted) {
+        setState(() {
+          item.apiStatus = prevApiStatus;
+          item.status = prevStatus;
+        });
+        showBabifixToast(
+          context,
+          type: BabifixToastType.error,
+          message: 'Échec de validation (${res.statusCode}).',
+        );
       }
     } catch (_) {
       if (mounted) {
+        setState(() {
+          item.apiStatus = prevApiStatus;
+          item.status = prevStatus;
+        });
         showBabifixToast(
-        context,
-        type: BabifixToastType.error,
-        message: 'Action impossible hors connexion API',
-      );
+          context,
+          type: BabifixToastType.error,
+          message: 'Action impossible hors connexion API',
+        );
       }
+    } finally {
+      if (mounted) setState(() => _decidingRefs.remove(item.reference));
     }
   }
 
@@ -2500,49 +2585,77 @@ class _RequestsScreenState extends State<RequestsScreen> {
         ),
       );
       if (confirmedAmt == null || confirmedAmt <= 0) return false;
-      final res = await babifixAuthPost(
-        '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/cash-confirm',
-        body: jsonEncode({'amount_fcfa': confirmedAmt}),
-      );
-      if (res.statusCode == 200) {
-        if (mounted) {
-          final body = jsonDecode(res.body) as Map<String, dynamic>;
-          final cfs = '${body['cash_flow_status'] ?? 'validated'}';
-          setState(() {
-            item.cashFlowStatus = cfs;
-            item.soldeValide = cfs == 'validated';
-            item.status = _RequestsScreenState._bucketFromApi(
-              item.apiStatus,
-              paymentType: item.paymentType,
-              cashFlowStatus: cfs,
-              soldeValide: item.soldeValide,
+      try {
+        final res = await babifixAuthPost(
+          '/api/prestataire/requests/${Uri.encodeComponent(item.reference)}/cash-confirm',
+          body: jsonEncode({'amount_fcfa': confirmedAmt}),
+        );
+        if (res.statusCode == 200) {
+          if (mounted) {
+            final body = jsonDecode(res.body) as Map<String, dynamic>;
+            final cfs = '${body['cash_flow_status'] ?? 'validated'}';
+            setState(() {
+              item.cashFlowStatus = cfs;
+              item.soldeValide = cfs == 'validated';
+              item.status = _RequestsScreenState._bucketFromApi(
+                item.apiStatus,
+                paymentType: item.paymentType,
+                cashFlowStatus: cfs,
+                soldeValide: item.soldeValide,
+              );
+            });
+            showBabifixToast(
+              context,
+              type: BabifixToastType.success,
+              message: 'Especes confirmees : paiement valide et mission cloturee.',
             );
-          });
+            babifixReservationsTick.value++;
+            unawaited(_loadRequests(silent: true));
+          }
+          return true;
+        }
+        if (mounted) {
+          final msg = apiErrorMessage(res.body) ?? 'Erreur ${res.statusCode}';
           showBabifixToast(
             context,
-            type: BabifixToastType.success,
-            message: 'Especes confirmees : paiement valide et mission cloturee.',
+            type: BabifixToastType.error,
+            message: msg,
           );
-          babifixReservationsTick.value++;
-          unawaited(_loadRequests(silent: true));
+        }
+        return false;
+      } on SocketException {
+        await OfflineMissionQueue.instance.enqueueCashConfirm(
+          reference: item.reference,
+          amountFcfa: confirmedAmt,
+        );
+        if (mounted) {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.info,
+            message: 'Hors connexion : confirmation especes ($confirmedAmt FCFA) enregistree et mise en file d\'attente.',
+          );
+        }
+        return true;
+      } on TimeoutException {
+        await OfflineMissionQueue.instance.enqueueCashConfirm(
+          reference: item.reference,
+          amountFcfa: confirmedAmt,
+        );
+        if (mounted) {
+          showBabifixToast(
+            context,
+            type: BabifixToastType.info,
+            message: 'Reseau lent : confirmation especes ($confirmedAmt FCFA) sauvegardee hors-ligne.',
+          );
         }
         return true;
       }
-      if (mounted) {
-        final msg = apiErrorMessage(res.body) ?? 'Erreur ${res.statusCode}';
-        showBabifixToast(
-          context,
-          type: BabifixToastType.error,
-          message: msg,
-        );
-      }
-      return false;
     } catch (_) {
       if (mounted) {
         showBabifixToast(
           context,
           type: BabifixToastType.error,
-          message: 'Confirmation impossible. Verifiez votre connexion.',
+          message: 'Confirmation impossible. Verifiez votre saisie.',
         );
       }
       return false;
@@ -2652,6 +2765,7 @@ class _RequestItem {
   final String addressRepere;
   final double? addressLat;
   final double? addressLon;
+  final Map<String, dynamic>? hardwarePickup;
 
   _RequestItem({
     required this.reference,
@@ -2702,6 +2816,7 @@ class _RequestItem {
     this.addressRepere = '',
     this.addressLat,
     this.addressLon,
+    this.hardwarePickup,
   });
 }
 

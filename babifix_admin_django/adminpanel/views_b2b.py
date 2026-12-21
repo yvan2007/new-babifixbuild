@@ -1,5 +1,5 @@
 """
-BABIFIX Pro — Vues API B2B (comptes professionnels, sites, interventions, facturation).
+BABIFIX Pro : Vues API B2B (comptes professionnels, sites, interventions, facturation).
 """
 import json
 import logging
@@ -170,5 +170,6 @@ def api_pro_topup(request):
         body.get("amount_fcfa", 0),
         reference=str(body.get("reference") or ""),
         description=str(body.get("description") or ""),
+        require_contract_signed=bool(body.get("require_contract_signed", False)),
     )
     return JsonResponse(res, status=200 if res.get("ok") else 400)

@@ -50,6 +50,7 @@ class MatchingCriteria:
     target_dt: Optional[datetime] = None
     required_skills: list = field(default_factory=list)
     only_available: bool = True
+    only_task_force: Optional[bool] = False
 
 
 @dataclass
@@ -87,6 +88,9 @@ class MatchingService:
             statut=Provider.Status.VALID,
             is_deleted=False,
         ).select_related("category", "user")
+
+        if criteria.only_task_force is not None:
+            qs = qs.filter(is_task_force_b2b=bool(criteria.only_task_force))
 
         if criteria.only_available:
             qs = qs.filter(disponible=True)
@@ -289,6 +293,7 @@ class MatchingService:
             price_max=price_max,
             target_dt=target_dt,
             only_available=True,
+            only_task_force=bool(getattr(reservation, "pro_site_id", None)),
         )
         results = cls.recommend_providers(criteria, limit=limit)
         if getattr(reservation, "is_urgent", False) and results:

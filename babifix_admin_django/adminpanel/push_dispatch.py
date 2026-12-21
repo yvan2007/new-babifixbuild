@@ -113,6 +113,39 @@ def _schedule(
     transaction.on_commit(lambda: threading.Thread(target=_run, daemon=True).start())
 
 
+def send_sms_whatsapp_fallback(
+    user_id: int | None,
+    message: str,
+    *,
+    phone_override: str = "",
+) -> dict:
+    """Envoie un repli SMS/WhatsApp lorsque la notification Push n'est pas acquittee."""
+    from .services.sms_service import send_sms
+    from .services.whatsapp_service import (
+        send_whatsapp_utility_template,
+        whatsapp_cloud_configured,
+    )
+
+    phone = (phone_override or "").strip()
+    opt_in = True
+    if not phone and user_id:
+        prof = UserProfile.objects.filter(user_id=user_id).first()
+        if prof:
+            phone = (prof.phone_e164 or "").strip()
+            opt_in = bool(getattr(prof, "whatsapp_opt_in", True))
+        if not phone:
+            prov = Provider.objects.filter(user_id=user_id).first()
+            if prov:
+                phone = (getattr(prov, "wallet_phone", "") or "").strip()
+    if not phone:
+        return {"ok": False, "reason": "no_phone"}
+    if opt_in and whatsapp_cloud_configured():
+        wa = send_whatsapp_utility_template(phone, "babifix_alerte_mission", [message[:200]])
+        if wa.get("ok"):
+            return {"ok": True, "channel": "whatsapp"}
+    return send_sms(phone, f"BABIFIX : {message}")
+
+
 def _all_client_user_ids() -> list[int]:
     return list(
         UserProfile.objects.filter(

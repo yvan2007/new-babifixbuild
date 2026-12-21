@@ -367,3 +367,122 @@ class AdminEventsConsumer(AsyncWebsocketConsumer):
             'type': event['event_type'],
             'payload': event.get('payload') or {},
         }))
+
+
+class LiveTrackingConsumer(AsyncWebsocketConsumer):
+    """
+    Suivi GPS temps reel (Effet Yango/Uber) : ws/tracking/<mission_id>/
+    Actif uniquement entre EN_ROUTE et le scan QR d'arrivee (s'arrete des arrivee).
+    Accessible au client, au prestataire assigne, a l'admin (JWT) ou par ?share_token=.
+    """
+
+    @database_sync_to_async
+    def _authorize(self, mission_id: int, uid: int | None, role: str | None, share_token: str) -> bool:
+        from .models import LiveTrackingSession, Reservation
+
+        res = Reservation.objects.filter(pk=mission_id).first()
+        if not res or getattr(res, 'arrival_qr_verified', False):
+            return False
+        if share_token:
+            return LiveTrackingSession.objects.filter(
+                reservation=res, public_share_token=share_token, is_active=True
+            ).exists()
+        if uid is None:
+            return False
+        if role == UserProfile.Role.ADMIN:
+            return True
+        if role == UserProfile.Role.CLIENT and res.client_user_id == uid:
+            return True
+        if role == UserProfile.Role.PRESTATAIRE and (
+            res.prestataire_user_id == uid
+            or (res.assigned_provider_id and res.assigned_provider.user_id == uid)
+        ):
+            return True
+        return False
+
+    async def connect(self):
+        try:
+            mission_id = int(self.scope['url_route']['kwargs']['mission_id'])
+        except (KeyError, TypeError, ValueError):
+            await self.close(code=4400)
+            return
+
+        qs = parse_qs(self.scope.get('query_string', b'').decode('utf-8', errors='ignore'))
+        share_token = (qs.get('share_token') or [''])[0].strip()
+
+        uid = None
+        role = None
+        token = _extract_token(self.scope)
+        if token:
+            pl = verify_token(token)
+            if pl:
+                role = pl.get('role')
+                try:
+                    uid = int(pl.get('uid'))
+                except (TypeError, ValueError):
+                    uid = None
+
+        if not share_token and uid is None:
+            await self.close(code=4401)
+            return
+
+        allowed = await self._authorize(mission_id, uid, role, share_token)
+        if not allowed:
+            await self.close(code=4403)
+            return
+
+        self.group_name = f'tracking_{mission_id}'
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.accept()
+        await self.send(text_data=json.dumps({
+            'type': 'tracking.connected',
+            'mission_id': mission_id,
+        }))
+
+    async def disconnect(self, code):
+        if hasattr(self, 'group_name'):
+            await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def tracking_location(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'tracking.location',
+            'latitude': event.get('latitude'),
+            'longitude': event.get('longitude'),
+            'reference': event.get('reference'),
+        }))
+
+
+class SOSAlertsConsumer(AsyncWebsocketConsumer):
+    """Flux WebSocket temps reel pour alertes SOS / Panic Button (canal sos_alerts)."""
+
+    group_name = 'sos_alerts'
+
+    async def connect(self):
+        token = _extract_token(self.scope)
+        if not token:
+            await self.close(code=4401)
+            return
+        pl = verify_token(token)
+        if not pl or pl.get('role') != UserProfile.Role.ADMIN:
+            await self.close(code=4403)
+            return
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.accept()
+        await self.send(text_data=json.dumps({
+            'type': 'sos.connected',
+            'message': 'Canal alertes SOS BABIFIX actif',
+        }))
+
+    async def disconnect(self, code):
+        await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def sos_alert(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'sos.alert',
+            'alert_id': event.get('alert_id'),
+            'reference': event.get('reference'),
+            'triggered_by': event.get('triggered_by'),
+            'role': event.get('role'),
+            'latitude': event.get('latitude'),
+            'longitude': event.get('longitude'),
+        }))

@@ -715,4 +715,39 @@ CELERY_BEAT_SCHEDULE = {
         "task": "adminpanel.tasks.check_h45_h30_ghost_protocol",
         "schedule": crontab(minute="*/5"),
     },
+    # Fallback SMS / WhatsApp apres 2 minutes sans acquittement push (chaque minute)
+    "check-unacked-push-fallback": {
+        "task": "adminpanel.tasks.check_unacked_push_fallback",
+        "schedule": crontab(minute="*"),
+    },
+    # Virement groupe hebdomadaire Task Force B2B (Option B : tous les vendredis a 16h00)
+    "weekly-task-force-payouts": {
+        "task": "adminpanel.tasks.weekly_task_force_payouts",
+        "schedule": crontab(hour=16, minute=0, day_of_week="fri"),
+    },
+    # Lot 2A : controle delai SAV 4h (toutes les 5 minutes)
+    "check-warranty-claim-deadlines": {
+        "task": "adminpanel.tasks.check_warranty_claim_deadlines",
+        "schedule": crontab(minute="*/5"),
+    },
+    # Lot 2A : options devis 2h & forfait diagnostic 24h (toutes les heures a H:10)
+    "release-expired-diagnostic-fees-and-options": {
+        "task": "adminpanel.tasks.release_expired_diagnostic_fees_and_options",
+        "schedule": crontab(minute=10),
+    },
+    # Lot 2B : fenetre exclusivite Favori 15 min & vagues B2C (toutes les 5 minutes)
+    "advance-favorite-and-waves": {
+        "task": "adminpanel.tasks.advance_favorite_and_waves",
+        "schedule": crontab(minute="*/5"),
+    },
+    # Lot 2B : reconciliation Grand Livre + rappels preventifs Carnet de Sante (02h00)
+    "nightly-reconcile-and-health-reminders": {
+        "task": "adminpanel.tasks.nightly_reconcile_and_health_reminders",
+        "schedule": crontab(hour=2, minute=0),
+    },
+    # Lot 2B : audit hebdomadaire LeakageDetector (Vendredi 16h00)
+    "weekly-leakage-audit": {
+        "task": "adminpanel.tasks.weekly_leakage_audit",
+        "schedule": crontab(hour=16, minute=0, day_of_week="fri"),
+    },
 }

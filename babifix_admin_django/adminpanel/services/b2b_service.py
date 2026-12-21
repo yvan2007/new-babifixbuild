@@ -1,5 +1,5 @@
 """
-B2B Service — BABIFIX Pro (syndics, entreprises, agences immobilières).
+B2B Service : BABIFIX Pro (syndics, entreprises, agences immobilières).
 
 Offre hybride : abonnement mensuel récurrent (SaaS) + commission réduite sur
 les interventions, facturation mensuelle groupée et SLA par formule.
@@ -84,6 +84,7 @@ class B2BService:
         if hasattr(user, "babifix_pro_account"):
             return {"error": "already_pro", "detail": "Ce compte est déjà un compte professionnel."}
 
+        init_solde = Decimal(str(extra.get("solde_prepaye_fcfa", 0) or 0))
         acc = ProAccount.objects.create(
             user=user,
             raison_sociale=raison_sociale.strip()[:200],
@@ -93,16 +94,47 @@ class B2BService:
             abonnement_mensuel_fcfa=Decimal(str(cfg["abonnement"])),
             mode_paiement=extra.get("mode_paiement", "prepaid") or "prepaid",
             credit_autorise=False,
-            solde_prepaye_fcfa=Decimal(str(extra.get("solde_prepaye_fcfa", 0) or 0)),
+            solde_prepaye_fcfa=init_solde,
+            prepaid_cycle_initial_fcfa=init_solde,
             whatsapp_premium_channel=str(extra.get("whatsapp_premium_channel", "")).strip()[:120],
             contact_nom=str(extra.get("contact_nom", "")).strip()[:120],
             contact_telephone=str(extra.get("contact_telephone", "")).strip()[:30],
             contact_email=str(extra.get("contact_email", "")).strip()[:254],
         )
-        return {"ok": True, "account": cls.serialize_account(acc)}
+        from .digital_contract_service import ensure_contract, serialize_contract
+        from ..models import DigitalContract
+
+        contract = ensure_contract(
+            DigitalContract.ContractType.B2B_CLIENT,
+            pro_account=acc,
+            notify=True,
+        )
+        return {
+            "ok": True,
+            "account": cls.serialize_account(acc),
+            "contract": serialize_contract(contract),
+            "contract_signing_token": contract.signing_token,
+        }
 
     @classmethod
     def serialize_account(cls, acc) -> dict:
+        solde_now = float(getattr(acc, "solde_prepaye_fcfa", 0) or 0)
+        init_ref = float(getattr(acc, "prepaid_cycle_initial_fcfa", 0) or 0)
+        consumed_pct = (
+            round(max(0.0, min(100.0, ((init_ref - solde_now) / init_ref) * 100.0)), 1)
+            if init_ref > 0
+            else 0.0
+        )
+        from ..models import DigitalContract
+
+        ctr = (
+            DigitalContract.objects.filter(
+                pro_account=acc,
+                contract_type=DigitalContract.ContractType.B2B_CLIENT,
+            )
+            .order_by("-created_at")
+            .first()
+        )
         return {
             "id": acc.id,
             "raison_sociale": acc.raison_sociale,
@@ -111,25 +143,61 @@ class B2BService:
             "commission_rate": acc.commission_rate,
             "sla_heures": acc.sla_heures,
             "abonnement_mensuel_fcfa": float(acc.abonnement_mensuel_fcfa),
-            "solde_prepaye_fcfa": float(getattr(acc, "solde_prepaye_fcfa", 0) or 0),
+            "solde_prepaye_fcfa": solde_now,
+            "prepaid_cycle_initial_fcfa": init_ref,
+            "consumed_pct": consumed_pct,
+            "threshold_80_alert_sent_at": (
+                acc.threshold_80_alert_sent_at.isoformat()
+                if getattr(acc, "threshold_80_alert_sent_at", None)
+                else None
+            ),
             "mode_paiement": getattr(acc, "mode_paiement", "prepaid") or "prepaid",
             "credit_autorise": False,
             "whatsapp_premium_channel": getattr(acc, "whatsapp_premium_channel", "") or "",
             "actif": acc.actif,
             "nb_sites": acc.sites.filter(actif=True).count(),
+            "b2b_contract_signed": bool(ctr and ctr.status == DigitalContract.Status.SIGNED),
+            "b2b_contract_reference": ctr.reference if ctr else "",
+            "b2b_contract_signing_token": ctr.signing_token if (ctr and ctr.status == DigitalContract.Status.PENDING) else "",
         }
 
     @classmethod
     @transaction.atomic
-    def topup_prepaid(cls, account, amount_fcfa, reference: str = "", description: str = "") -> dict:
+    def topup_prepaid(
+        cls,
+        account,
+        amount_fcfa,
+        reference: str = "",
+        description: str = "",
+        require_contract_signed: bool = False,
+    ) -> dict:
         """Credite le solde prepaye B2B (zero credit a 30/60 jours)."""
-        from ..models import ProPrepaidTransaction
+        from ..models import DigitalContract, ProPrepaidTransaction
+        from .digital_contract_service import ensure_contract
+
+        if require_contract_signed:
+            ctr = ensure_contract(DigitalContract.ContractType.B2B_CLIENT, pro_account=account)
+            if ctr.status != DigitalContract.Status.SIGNED:
+                return {
+                    "error": "b2b_contract_not_signed",
+                    "detail": "Signez d'abord le contrat Pack Prepaye B2B par lien securise avant le premier paiement.",
+                    "signing_token": ctr.signing_token,
+                    "contract_reference": ctr.reference,
+                }
+
         amt = Decimal(str(amount_fcfa or 0))
         if amt <= 0:
             return {"error": "invalid_amount", "detail": "Le montant de recharge doit etre positif."}
         account.solde_prepaye_fcfa = (account.solde_prepaye_fcfa or Decimal("0")) + amt
+        account.prepaid_cycle_initial_fcfa = account.solde_prepaye_fcfa
+        account.threshold_80_alert_sent_at = None
         account.credit_autorise = False
-        account.save(update_fields=["solde_prepaye_fcfa", "credit_autorise"])
+        account.save(update_fields=[
+            "solde_prepaye_fcfa",
+            "prepaid_cycle_initial_fcfa",
+            "threshold_80_alert_sent_at",
+            "credit_autorise",
+        ])
         ref = reference or f"B2B-TOPUP-{account.id}-{int(timezone.now().timestamp())}"
         tx = ProPrepaidTransaction.objects.create(
             pro_account=account,
@@ -214,23 +282,123 @@ class B2BService:
             latitude=site.latitude,
             longitude=site.longitude,
             description_probleme=description.strip()[:2000],
+            b2b_prepaid_debited=False,
         )
-        if est_dec > 0 and solde_pre >= est_dec:
-            account.solde_prepaye_fcfa = solde_pre - est_dec
-            account.save(update_fields=["solde_prepaye_fcfa"])
-            ProPrepaidTransaction.objects.create(
-                pro_account=account,
-                tx_type=ProPrepaidTransaction.TxType.DEBIT,
-                amount_fcfa=est_dec,
-                reference=f"DEB-{resa.reference}"[:60],
-                description=f"Intervention B2B {site.nom}",
-                reservation=resa,
-            )
         return {
             "ok": True,
             "reservation_reference": resa.reference,
             "id": resa.id,
             "solde_prepaye_fcfa": float(account.solde_prepaye_fcfa or 0),
+            "prepaid_debited_at_closing": True,
+        }
+
+    @classmethod
+    @transaction.atomic
+    def settle_intervention_at_closing(cls, reservation) -> dict:
+        """Impute le montant B2B sur le solde prepaye uniquement a la cloture (QR + video) et declenche l'alerte 80 %."""
+        from ..models import Notification, PlatformConfig, ProAccount, ProPrepaidTransaction
+        from ..push_dispatch import _schedule
+        from .sms_service import send_sms
+
+        if not getattr(reservation, "pro_site_id", None):
+            return {"ok": False, "reason": "not_b2b"}
+        if getattr(reservation, "b2b_prepaid_debited", False):
+            acc = reservation.pro_site.pro_account
+            return {
+                "ok": True,
+                "already_debited": True,
+                "solde_prepaye_fcfa": float(acc.solde_prepaye_fcfa or 0),
+            }
+
+        account = ProAccount.objects.select_for_update().get(pk=reservation.pro_site.pro_account_id)
+        amt = Decimal(str(reservation.montant or 0))
+        solde_before = Decimal(str(account.solde_prepaye_fcfa or 0))
+        debited = Decimal("0")
+        alert_80_triggered = False
+
+        if amt > 0:
+            account.solde_prepaye_fcfa = max(Decimal("0"), solde_before - amt)
+            debited = min(solde_before, amt)
+            account.save(update_fields=["solde_prepaye_fcfa"])
+            ProPrepaidTransaction.objects.create(
+                pro_account=account,
+                tx_type=ProPrepaidTransaction.TxType.DEBIT,
+                amount_fcfa=amt,
+                reference=f"DEB-{reservation.reference}"[:60],
+                description=f"Cloture B2B (QR + preuve) {reservation.pro_site.nom}",
+                reservation=reservation,
+            )
+
+        reservation.b2b_prepaid_debited = True
+        reservation.save(update_fields=["b2b_prepaid_debited"])
+
+        squad_payouts = []
+        if amt > 0 and getattr(reservation, "team_mode", "solo") == "escouade" and reservation.squad_members.filter(wallet_credited_at__isnull=True).exists():
+            from .team_squad_service import distribute_squad_earnings
+
+            comm_rate = Decimal(str(account.commission_rate or 10))
+            comm_val = (amt * comm_rate / Decimal("100")).quantize(Decimal("1"))
+            net_squad = max(Decimal("0"), amt - comm_val)
+            squad_payouts = distribute_squad_earnings(
+                reservation,
+                net_squad,
+                comm_val,
+                tx_description_prefix="Mission B2B Escouade",
+            )
+
+        # Verification du seuil de consommation 80 %
+        try:
+            cfg = PlatformConfig.get_solo()
+            threshold_pct = Decimal(str(getattr(cfg, "b2b_prepaid_alert_pct", 80) or 80))
+        except Exception:
+            threshold_pct = Decimal("80")
+
+        base_cycle = Decimal(str(getattr(account, "prepaid_cycle_initial_fcfa", 0) or 0))
+        if base_cycle <= 0:
+            base_cycle = Decimal(str(account.abonnement_mensuel_fcfa or 0))
+        if base_cycle > 0 and account.threshold_80_alert_sent_at is None:
+            consumed_pct = ((base_cycle - account.solde_prepaye_fcfa) / base_cycle) * Decimal("100")
+            if consumed_pct >= threshold_pct:
+                account.threshold_80_alert_sent_at = timezone.now()
+                account.save(update_fields=["threshold_80_alert_sent_at"])
+                alert_80_triggered = True
+                alert_msg = (
+                    f"Votre pack prepaye B2B {account.raison_sociale} a atteint "
+                    f"{int(round(float(consumed_pct)))}% de consommation "
+                    f"(solde restant : {int(account.solde_prepaye_fcfa)} FCFA)."
+                )
+                Notification.objects.create(
+                    title=f"Alerte pack B2B {int(threshold_pct)}% : {account.raison_sociale}",
+                    body=alert_msg,
+                    notif_type=Notification.NotifType.PAYMENT,
+                    reference=reservation.reference,
+                )
+                if account.user_id:
+                    Notification.objects.create(
+                        user_id=account.user_id,
+                        title="Pack prepaye B2B : seuil 80 % atteint",
+                        body=alert_msg,
+                        notif_type=Notification.NotifType.PAYMENT,
+                        reference=reservation.reference,
+                    )
+                    _schedule(
+                        [account.user_id],
+                        "Pack B2B : 80 % consommes",
+                        alert_msg,
+                        {"type": "b2b.prepaid_threshold_80", "solde": float(account.solde_prepaye_fcfa)},
+                    )
+                if account.contact_telephone:
+                    try:
+                        send_sms(account.contact_telephone, f"BABIFIX Pro : {alert_msg}")
+                    except Exception:
+                        pass
+
+        return {
+            "ok": True,
+            "debited_fcfa": float(debited),
+            "solde_prepaye_fcfa": float(account.solde_prepaye_fcfa or 0),
+            "threshold_80_alert": alert_80_triggered,
+            "squad_payouts": squad_payouts,
         }
 
     @classmethod
@@ -289,7 +457,7 @@ class B2BService:
         # Détail par site
         detail = {}
         for r in resas:
-            key = r.pro_site.nom if r.pro_site else "—"
+            key = r.pro_site.nom if r.pro_site else "-"
             row = detail.setdefault(key, {"site": key, "interventions": 0, "montant": 0.0})
             row["interventions"] += 1
             row["montant"] += float(r.montant or 0)

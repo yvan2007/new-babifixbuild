@@ -13,10 +13,12 @@ import 'package:image_picker/image_picker.dart';
 import '../../babifix_design_system.dart';
 import '../../models/babifix_models.dart';
 import '../../services/babifix_api.dart';
+import '../../shared/services/offline_mission_queue.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_phase_widgets.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import 'lot2a_pro_widgets.dart';
 
 class ExecutionActionsWidget extends StatefulWidget {
   final String reservationReference;
@@ -50,7 +52,9 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
   bool _loading = true;
   bool _busy = false;
   String? _closingVideoUrl;
+  String? _closingLocalVideoPath;
   int _closingVideoSec = 0;
+  bool _oldPartShownInVideo = false;
 
   @override
   void initState() {
@@ -97,6 +101,14 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
       await _loadQuote();
     } on BabifixApiException catch (e) {
       _snack(e.message);
+    } catch (_) {
+      await OfflineMissionQueue.instance.enqueueClosingVideo(
+        reference: widget.reservationReference,
+        videoPath: _closingLocalVideoPath ?? '',
+        videoUrlIfUploaded: _closingVideoUrl ?? '',
+        dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
+      );
+      _snack('Hors-ligne : cloture mise en file d\'attente automatique.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -155,19 +167,43 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
       if (mounted) {
         setState(() {
           _closingVideoUrl = url;
+          _closingLocalVideoPath = x.path;
           _closingVideoSec = 10;
         });
       }
       _snack('Video preuve 10s enregistree.');
     } catch (e) {
-      _snack('Erreur video : $e');
+      await OfflineMissionQueue.instance.enqueueClosingVideo(
+        reference: widget.reservationReference,
+        videoPath: x.path,
+        dureeSec: 10,
+      );
+      if (mounted) {
+        setState(() {
+          _closingLocalVideoPath = x.path;
+          _closingVideoSec = 10;
+        });
+      }
+      _snack(
+        'Reseau indisponible : video 10s sauvegardee localement (envoi auto des reconnexion).',
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _terminer() async {
-    if (widget.photosApres.isEmpty && (_closingVideoUrl == null || _closingVideoUrl!.isEmpty)) {
+    if (widget.photosApres.isEmpty &&
+        (_closingVideoUrl == null || _closingVideoUrl!.isEmpty)) {
+      if (_closingLocalVideoPath != null && _closingLocalVideoPath!.isNotEmpty) {
+        await OfflineMissionQueue.instance.enqueueClosingVideo(
+          reference: widget.reservationReference,
+          videoPath: _closingLocalVideoPath!,
+          dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
+        );
+        _snack('Cloture mise en file hors-ligne. Synchronisation automatique activee.');
+        return;
+      }
       await showModalBottomSheet<void>(
         context: context,
         shape: const RoundedRectangleBorder(
@@ -222,11 +258,20 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
         preuveVideoUrl: _closingVideoUrl,
         dureeSec: _closingVideoSec > 0 ? _closingVideoSec : null,
         photosApres: widget.photosApres.isNotEmpty ? widget.photosApres : null,
+        oldPartShownInVideo: _oldPartShownInVideo,
       );
       _snack('Travaux termines ! Compte a rebours de 48h lance pour le client.');
       widget.onChanged?.call();
     } on BabifixApiException catch (e) {
       _snack(e.message);
+    } catch (_) {
+      await OfflineMissionQueue.instance.enqueueClosingVideo(
+        reference: widget.reservationReference,
+        videoPath: _closingLocalVideoPath ?? '',
+        videoUrlIfUploaded: _closingVideoUrl ?? '',
+        dureeSec: _closingVideoSec > 0 ? _closingVideoSec : 10,
+      );
+      _snack('Hors-ligne : cloture mise en file d\'attente automatique.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -385,6 +430,40 @@ class _ExecutionActionsWidgetState extends State<ExecutionActionsWidget> {
                     ? 'Video preuve 10s prete'
                     : 'Filmer preuve cloture (10s min.)',
               ),
+            ),
+            const SizedBox(height: 6),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _oldPartShownInVideo,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _oldPartShownInVideo = v == true),
+              title: const Text(
+                'Ancienne piece defectueuse montree et remise (si Ligne A > 0)',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+            const SizedBox(height: 6),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final sent = await showProAmendmentSheet(
+                        context,
+                        reservationReference: widget.reservationReference,
+                      );
+                      if (sent && mounted) {
+                        showBabifixToast(
+                          context,
+                          type: BabifixToastType.success,
+                          message: 'Avenant envoye au client.',
+                        );
+                        widget.onChanged?.call();
+                      }
+                    },
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+              label: const Text('Ajouter un avenant sur place'),
             ),
             const SizedBox(height: 10),
             BabifixButton(

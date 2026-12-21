@@ -773,6 +773,91 @@ class BabifixUserStore {
     }
   }
 
+  /// Enregistre une session complete obtenue via /api/auth/verify-phone-otp/.
+  static Future<String?> completePhoneOtpSession({
+    required String accessToken,
+    String? refreshToken,
+    String role = 'client',
+    String? phoneE164,
+    String? name,
+  }) async {
+    final normRole = role.trim().toLowerCase();
+    if (normRole.isNotEmpty && normRole != 'client' && normRole != 'admin') {
+      return 'Ce compte est un compte Prestataire. Utilisez Babifix Pro.';
+    }
+    if (accessToken.isEmpty) return 'Session serveur invalide.';
+    await _saveApiToken(accessToken);
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await _saveRefreshToken(refreshToken);
+    }
+    await _saveAccountRole(normRole.isNotEmpty ? normRole : 'client');
+    await saveProfile(
+      name: (name ?? '').trim().isNotEmpty ? name!.trim() : null,
+      phone: (phoneE164 ?? '').trim().isNotEmpty ? phoneE164!.trim() : null,
+    );
+    await _setSession(true);
+    hydrateProfileFromServer().catchError((_) {});
+    BabifixFcm.registerTokenWithBackend(accessToken).catchError((_) {});
+    return null;
+  }
+
+  /// Inscription Client zero friction : Telephone verifie + Nom/Prenom + Commune.
+  static Future<String?> registerByPhone({
+    required String name,
+    required String phoneE164,
+    required String phoneVerificationProof,
+    String commune = '',
+    String email = '',
+    String password = '',
+    String countryCode = 'CI',
+  }) async {
+    final cleanPhone = phoneE164.trim();
+    if (name.trim().isEmpty) return 'Nom complet requis.';
+    if (cleanPhone.isEmpty || phoneVerificationProof.trim().isEmpty) {
+      return 'Verification telephone OTP requise.';
+    }
+    final uri = Uri.parse('${babifixApiBaseUrl()}/api/auth/register');
+    try {
+      final res = await http
+          .post(
+            uri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'role': 'client',
+              'name': name.trim(),
+              'phone_e164': cleanPhone,
+              'phone_verification_proof': phoneVerificationProof.trim(),
+              if (commune.trim().isNotEmpty) 'commune': commune.trim(),
+              if (email.trim().isNotEmpty) 'email': email.trim().toLowerCase(),
+              if (password.isNotEmpty) 'password': password,
+              'country_code': countryCode,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final token = (data['token'] ?? data['access'])?.toString() ?? '';
+        final refresh = data['refresh']?.toString();
+        final err = await completePhoneOtpSession(
+          accessToken: token,
+          refreshToken: refresh,
+          role: 'client',
+          phoneE164: cleanPhone,
+          name: name.trim(),
+        );
+        if (err == null && commune.trim().isNotEmpty) {
+          await saveProfile(address: commune.trim());
+        }
+        return err;
+      }
+      final formatted = babifixFormatApiErrorBody(res.body);
+      if (formatted.isNotEmpty) return formatted;
+      return 'Inscription impossible (HTTP ${res.statusCode}).';
+    } catch (_) {
+      return 'Serveur injoignable. Verifiez votre connexion Internet.';
+    }
+  }
+
   /// Sign in with Google via google_sign_in + backend BABIFIX.
   /// Returns null on success, error string on failure.
   static Future<String?> tryGoogleAuth() async {

@@ -42,8 +42,17 @@
 
   <!-- Retraits prestataires --------------------------------------------------->
   <article class="card card-elevate" style="margin-bottom:18px;">
-    <h3>Retraits prestataires <span class="section-count">{{ payout_withdrawals|length }}</span></h3>
-    <p class="section-help">« Verser maintenant » déclenche le paiement Mobile Money réel (sinon le cron le fait automatiquement après le délai). « Rejeter » annule et recrédite le solde.</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+      <div>
+        <h3 style="margin-top:0;">Retraits prestataires <span class="section-count">{{ payout_withdrawals|length }}</span></h3>
+        <p class="section-help">« Verser maintenant » déclenche le paiement Mobile Money réel (sinon le cron le fait automatiquement après le délai). « Rejeter » annule et recrédite le solde.</p>
+      </div>
+      <form method="post" onsubmit="return confirm('Executer maintenant le virement groupe hebdomadaire Task Force B2B (Option B vendredi) ?');">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="weekly_payout_run">
+        <button type="submit" class="table-btn table-btn--approve">Virement groupe vendredi Task Force B2B</button>
+      </form>
+    </div>
     <div class="table-wrap">
       <table class="data-table">
         <thead>

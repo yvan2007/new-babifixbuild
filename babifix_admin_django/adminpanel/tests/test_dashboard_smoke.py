@@ -4,9 +4,11 @@ Reproduit l'erreur 500 vue en production sur la racine (qui redirige vers le
 dashboard) après l'ajout du radar anti-fuite et des paiements groupés. Une base
 vide ne suffit pas : il faut des paiements/réservations pour exercer les boucles.
 """
+from pathlib import Path
 from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import Client as DjangoClient, TestCase
 from django.utils import timezone
@@ -218,3 +220,28 @@ class DashboardSmokeTest(TestCase):
         self.assertGreaterEqual(abidjan["providers_count"], 1)
         self.assertNotIn("10,000+", str(data))
         self.assertNotIn("50,000+", str(data))
+
+    def test_admin_design_engineering_motion_ux_and_blur_eye(self):
+        r = self.http.get("/?section=dashboard")
+        self.assertEqual(r.status_code, 200)
+        html = r.content.decode("utf-8")
+        self.assertIn('type="speculationrules"', html)
+        self.assertIn("style.css?v=20261219a", html)
+        self.assertIn("admin-pro.js?v=20261219a", html)
+        self.assertIn("bx-htmx-skeleton", html)
+        self.assertIn("window.BabifixAdminUI", html)
+        self.assertNotIn("\u2014", html)
+        self.assertNotIn("\u2013", html)
+
+        style_css = (Path(settings.BASE_DIR) / "static" / "adminpanel" / "style.css").read_text(encoding="utf-8")
+        self.assertIn("interpolate-size: allow-keywords", style_css)
+        self.assertIn("touch-action: manipulation", style_css)
+        self.assertIn(".bx-skeleton", style_css)
+
+        anon = DjangoClient()
+        r_login = anon.get("/admin/login/")
+        self.assertEqual(r_login.status_code, 200)
+        login_html = r_login.content.decode("utf-8")
+        self.assertIn("is-hidden-eye", login_html)
+        self.assertIn("touch-action: manipulation", login_html)
+        self.assertNotIn("\u2014", login_html)

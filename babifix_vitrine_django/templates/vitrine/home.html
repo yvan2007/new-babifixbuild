@@ -22,7 +22,7 @@
 {% endblock %}
 
 {% block extra_css %}
-  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261207a">
+  <link rel="stylesheet" href="{% static 'vitrine/home.css' %}?v=20261219a">
 {% endblock %}
 
 {% block content %}
@@ -922,6 +922,20 @@
 (function () {
   'use strict';
 
+  {% if contact_message %}
+  if (window.BabifixMotionUI) {
+    window.BabifixMotionUI.showToast(
+      'Message envoyé',
+      "{{ contact_message|escapejs }}",
+      "{% if 'Merci' in contact_message %}success{% else %}error{% endif %}"
+    );
+  }
+  {% elif message %}
+  if (window.BabifixMotionUI) {
+    window.BabifixMotionUI.showToast('Newsletter BABIFIX', "{{ message|escapejs }}", 'success');
+  }
+  {% endif %}
+
   /* Rotateur mot Hero */
   (function() {
     var rotator = document.getElementById('heroRotator');
@@ -1071,6 +1085,11 @@
     if (item.classList.contains('open')) body.style.maxHeight = body.scrollHeight + 'px';
     trigger.addEventListener('click', function() {
       var isOpen = item.classList.contains('open');
+      var chev = trigger.querySelector('.faq-chevron');
+      if (chev) {
+        chev.classList.add('is-morphing');
+        setTimeout(function() { chev.classList.remove('is-morphing'); }, 150);
+      }
       document.querySelectorAll('.faq-item.open').forEach(function(other) {
         other.classList.remove('open');
         other.querySelector('.faq-trigger').setAttribute('aria-expanded', 'false');
@@ -1164,6 +1183,9 @@
 
       renderLiveMatches(localMatches, [], []);
       clearTimeout(searchTimer);
+      if (headingEl && qNorm && !localMatches.length) {
+        headingEl.textContent = 'Recherche en cours pour « ' + qRaw + ' »...';
+      }
       searchTimer = setTimeout(function() {
         fetch('/api/public/search/?q=' + encodeURIComponent(qRaw))
           .then(function(r) { return r.json(); })

@@ -823,7 +823,7 @@
                         </span>
                         <span class="kyc-score-date">Analysé le {{ p.auto_check_at|date:"d/m/Y à H:i" }}</span>
                       
-                        <button type="button" class="btn btn-sm btn-outline" style="margin-left:auto;font-size:12px;padding:4px 10px;cursor:pointer;border-radius:6px;background:var(--card-bg, #fff);border:1px solid var(--border-color, #cbd5e1);" onclick="recalculateKyc({{ p.id }})">
+                        <button type="button" class="btn btn-sm btn-outline" style="margin-left:auto;font-size:12px;min-height:34px;padding:4px 10px;cursor:pointer;border-radius:6px;background:var(--card-bg, #fff);border:1px solid var(--border-color, #cbd5e1);" onclick="recalculateKyc({{ p.id }}, this)">
                           ↻ Recalculer KYC automatique
                         </button>
                       </div>
@@ -957,6 +957,22 @@
                           </span>
                         </span>
                       </div>
+                      {% if p.regime_kyc == 'SENSIBLE_CASIER' or p.reference_contact_nom or p.reference_contact_2_nom %}
+                      <div class="dossier-info-item">
+                        <span class="dossier-info-label">Reference terrain 1</span>
+                        <span class="dossier-info-value">{{ p.reference_contact_nom|default:"Manquante" }}{% if p.reference_contact_tel %} · {{ p.reference_contact_tel }}{% endif %}</span>
+                      </div>
+                      <div class="dossier-info-item">
+                        <span class="dossier-info-label">Reference terrain 2</span>
+                        <span class="dossier-info-value">{{ p.reference_contact_2_nom|default:"Manquante" }}{% if p.reference_contact_2_tel %} · {{ p.reference_contact_2_tel }}{% endif %}</span>
+                      </div>
+                      {% if p.entretien_physique_rdv_at or p.entretien_physique_lieu %}
+                      <div class="dossier-info-item">
+                        <span class="dossier-info-label">Entretien physique</span>
+                        <span class="dossier-info-value">{{ p.entretien_physique_rdv_at|date:"d/m/Y H:i"|default:"A planifier" }}{% if p.entretien_physique_lieu %} ({{ p.entretien_physique_lieu }}){% endif %}</span>
+                      </div>
+                      {% endif %}
+                      {% endif %}
                     </div>
                   </div>
 
@@ -1602,9 +1618,17 @@
 
         window.handleDrop = function(ev, newStatus) {
           ev.preventDefault();
+          var targetZone = ev.target && ev.target.closest ? ev.target.closest('.kanban-dropzone') : null;
           document.querySelectorAll('.kanban-dropzone').forEach(function(z){ z.classList.remove('kanban-dropzone--over'); });
           var id = ev.dataTransfer.getData('text/plain');
           if (!id) return;
+          var cardEl = draggedEl || document.querySelector('.kanban-card--dragging');
+          var prevParent = cardEl ? cardEl.parentNode : null;
+          var prevNext = cardEl ? cardEl.nextSibling : null;
+          if (cardEl && targetZone) {
+            targetZone.appendChild(cardEl);
+            cardEl.classList.remove('kanban-card--dragging');
+          }
           fetch('/api/admin/reservation/' + id + '/status', {
             method: 'POST',
             headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken},
@@ -1612,12 +1636,29 @@
           }).then(function(res){ return res.json(); })
           .then(function(data){
             if (data.ok) {
-              showKanbanToast('Statut mis à jour → ' + newStatus);
-              setTimeout(function(){ location.reload(); }, 800);
+              if (window.showBabifixToast) {
+                window.showBabifixToast('success', 'Statut Kanban', 'Mission déplacée vers ' + newStatus);
+              } else {
+                showKanbanToast('Statut mis à jour -> ' + newStatus);
+              }
+              if (typeof window.bxRefreshCurrentSection === 'function') {
+                setTimeout(window.bxRefreshCurrentSection, 350);
+              } else {
+                setTimeout(function(){ location.reload(); }, 650);
+              }
             } else {
-              showKanbanToast('Erreur: ' + (data.error || 'Transition invalide'), true);
+              if (cardEl && prevParent) {
+                prevParent.insertBefore(cardEl, prevNext);
+              }
+              var errText = 'Erreur : ' + (data.error || 'Transition invalide');
+              if (window.showBabifixToast) window.showBabifixToast('error', 'Transition refusée', errText);
+              showKanbanToast(errText, true);
             }
           }).catch(function(){
+            if (cardEl && prevParent) {
+              prevParent.insertBefore(cardEl, prevNext);
+            }
+            if (window.showBabifixToast) window.showBabifixToast('error', 'Erreur réseau', 'Impossible de joindre le serveur.');
             showKanbanToast('Erreur réseau', true);
           });
         };
@@ -1699,6 +1740,8 @@
           <option value="Rembourser client" {% if litige_filters.decision == 'Rembourser client' %}selected{% endif %}>Rembourser client</option>
           <option value="Liberer paiement" {% if litige_filters.decision == 'Liberer paiement' %}selected{% endif %}>Libérer paiement</option>
           <option value="Partage partiel" {% if litige_filters.decision == 'Partage partiel' %}selected{% endif %}>Partage partiel</option>
+          <option value="Reintervention gratuite" {% if litige_filters.decision == 'Reintervention gratuite' %}selected{% endif %}>Réintervention gratuite</option>
+          <option value="Indemnisation garantie" {% if litige_filters.decision == 'Indemnisation garantie' %}selected{% endif %}>Indemnisation garantie (&lt;24h)</option>
         </select>
         <input type="date" name="date_start" value="{{ litige_filters.date_start }}" class="pay-filter-input" title="Du">
         <input type="date" name="date_end" value="{{ litige_filters.date_end }}" class="pay-filter-input" title="Au">
@@ -1787,6 +1830,8 @@
                     <option value="REFUND" {% if status == 'REFUND' %}selected{% endif %}>Rembourser</option>
                     <option value="RELEASE" {% if status == 'RELEASE' %}selected{% endif %}>Libérer</option>
                     <option value="SPLIT" {% if status == 'SPLIT' %}selected{% endif %}>Partage</option>
+                    <option value="REINTERVENTION" {% if status == 'REINTERVENTION' %}selected{% endif %}>Réintervention gratuite</option>
+                    <option value="GUARANTEE_INDEMNITY" {% if status == 'GUARANTEE_INDEMNITY' %}selected{% endif %}>Indemnisation garantie (&lt;24h)</option>
                   </select>
                   <button type="submit" class="bx-btn-accent" style="padding:5px 10px;font-size:11.5px;">Appliquer</button>
                 </form>
@@ -1835,6 +1880,10 @@
                   <span class="status-badge status-badge--valid"><span class="status-dot"></span>Paiement libéré</span>
                 {% elif l.decision == 'SPLIT' or l.decision == 'Partage partiel' %}
                   <span class="status-badge status-badge--suspended"><span class="status-dot"></span>Partage partiel</span>
+                {% elif l.decision == 'REINTERVENTION' or l.decision == 'Reintervention gratuite' %}
+                  <span class="status-badge status-badge--pending"><span class="status-dot"></span>Réintervention gratuite</span>
+                {% elif l.decision == 'GUARANTEE_INDEMNITY' or l.decision == 'Indemnisation garantie' %}
+                  <span class="status-badge status-badge--refused"><span class="status-dot"></span>Indemnisation garantie</span>
                 {% else %}
                   <span class="muted">{{ l.decision|default:"N/A" }}</span>
                 {% endif %}
@@ -1849,6 +1898,8 @@
                     <option value="REFUND" {% if l.decision == 'REFUND' or l.decision == 'Rembourser client' %}selected{% endif %}>Rembourser client</option>
                     <option value="RELEASE" {% if l.decision == 'RELEASE' or l.decision == 'Liberer paiement' or l.decision == 'Libérer paiement' %}selected{% endif %}>Libérer paiement</option>
                     <option value="SPLIT" {% if l.decision == 'SPLIT' or l.decision == 'Partage partiel' %}selected{% endif %}>Partage partiel</option>
+                    <option value="REINTERVENTION" {% if l.decision == 'REINTERVENTION' or l.decision == 'Reintervention gratuite' %}selected{% endif %}>Réintervention gratuite</option>
+                    <option value="GUARANTEE_INDEMNITY" {% if l.decision == 'GUARANTEE_INDEMNITY' or l.decision == 'Indemnisation garantie' %}selected{% endif %}>Indemnisation garantie (&lt;24h)</option>
                   </select>
                   <button type="submit" class="table-btn table-btn--approve">Appliquer</button>
                 </form>

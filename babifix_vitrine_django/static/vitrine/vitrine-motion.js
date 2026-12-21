@@ -570,14 +570,15 @@
       return;
     }
 
-    /* Entree immediate du hero */
+    /* Entree immediate du hero (glissee + scale 0.96 -> 1) */
     var heroTargets = document.querySelectorAll('[data-hero-enter]');
     if (heroTargets.length) {
       gsap.from(heroTargets, {
-        y: 18,
+        y: 16,
+        scale: 0.96,
         opacity: 0,
-        duration: 0.72,
-        stagger: 0.08,
+        duration: 0.62,
+        stagger: 0.075,
         ease: 'power3.out',
         clearProps: 'transform,opacity'
       });
@@ -607,12 +608,13 @@
       );
     });
 
-    /* Apparitions architecturales douces [data-reveal] */
+    /* Apparitions architecturales douces [data-reveal] (glissee + scale) */
     document.querySelectorAll('[data-reveal]').forEach(function (el) {
       gsap.from(el, {
-        y: 22,
+        y: 18,
+        scale: 0.96,
         opacity: 0,
-        duration: 0.68,
+        duration: 0.56,
         ease: 'power3.out',
         clearProps: 'transform,opacity',
         scrollTrigger: {
@@ -623,16 +625,17 @@
       });
     });
 
-    /* Cadencement en grappe [data-stagger] */
+    /* Cadencement en grappe [data-stagger] (glissee + scale) */
     document.querySelectorAll('[data-stagger]').forEach(function (group) {
       var children = group.querySelectorAll('[data-stagger-item]');
       if (!children.length) children = Array.from(group.children);
       if (!children.length) return;
       gsap.from(children, {
-        y: 16,
+        y: 14,
+        scale: 0.96,
         opacity: 0,
-        duration: 0.52,
-        stagger: 0.045,
+        duration: 0.46,
+        stagger: 0.04,
         ease: 'power3.out',
         clearProps: 'transform,opacity',
         scrollTrigger: {

@@ -108,13 +108,17 @@ class SensitiveSearchOptionATests(TestCase):
         self.assertIn("casier_judiciaire_b64", fields)
         self.assertIn("reference_contact_nom", fields)
         self.assertIn("reference_contact_tel", fields)
+        self.assertIn("reference_contact_2_nom", fields)
+        self.assertIn("reference_contact_2_tel", fields)
 
-        # 2) Sensible avec casier + contact -> 200 et entretien superviseur active
+        # 2) Sensible avec casier + 2 contacts terrain -> 200 et entretien superviseur active
         ok_payload = self._base_kyc_payload()
         ok_payload.update({
             "casier_judiciaire_b64": PNG_1X1_B64,
             "reference_contact_nom": "Mme Kouame Claire",
             "reference_contact_tel": "+2250701020304",
+            "reference_contact_2_nom": "M. Bamba Sekou",
+            "reference_contact_2_tel": "+2250501020304",
         })
         r_ok = self.http.post(
             "/api/prestataire/kyc/submit/",

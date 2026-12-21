@@ -1,10 +1,12 @@
-/// Notifications « toast » BABIFIX — remplacent les SnackBars Material par
+/// Notifications « toast » BABIFIX : remplacent les SnackBars Material par
 /// défaut (jugées peu pro). Carte navy flottante, coins arrondis, liseré
 /// coloré + icône dans une pastille, titre + message. Variantes
 /// success / error / info / warning aux couleurs principales du projet.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../babifix_design_system.dart';
+import '../services/haptics_service.dart';
 
 enum BabifixToastType { success, error, info, warning }
 
@@ -46,17 +48,31 @@ _ToastConfig _configFor(BabifixToastType type) {
 
 OverlayEntry? _activeToastEntry;
 Timer? _activeToastTimer;
+VoidCallback? _activeReverseDismiss;
 
-void _dismissTopToast() {
+void _dismissTopToastImmediate() {
   _activeToastTimer?.cancel();
   _activeToastTimer = null;
+  _activeReverseDismiss = null;
   try {
     _activeToastEntry?.remove();
   } catch (_) {}
   _activeToastEntry = null;
 }
 
-/// Affiche une capsule discrete en HAUT de l'ecran qui disparait seule.
+void _dismissTopToast() {
+  _activeToastTimer?.cancel();
+  _activeToastTimer = null;
+  final rev = _activeReverseDismiss;
+  if (rev != null) {
+    _activeReverseDismiss = null;
+    rev();
+  } else {
+    _dismissTopToastImmediate();
+  }
+}
+
+/// Affiche une capsule discrete en HAUT de l'ecran avec retour haptique et entree glissee+scale.
 void showBabifixToast(
   BuildContext context, {
   required String message,
@@ -67,14 +83,25 @@ void showBabifixToast(
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
   final cfg = _configFor(type);
-  _dismissTopToast();
+  _dismissTopToastImmediate();
+
+  switch (type) {
+    case BabifixToastType.success:
+      HapticsService.medium();
+    case BabifixToastType.error:
+      HapticsService.heavy();
+    case BabifixToastType.warning:
+    case BabifixToastType.info:
+      HapticsService.light();
+  }
 
   final entry = OverlayEntry(
     builder: (ctx) => _BabifixTopToastWrapper(
       message: message,
       title: title ?? cfg.defaultTitle,
       cfg: cfg,
-      onDismiss: _dismissTopToast,
+      onRegisterDismiss: (cb) => _activeReverseDismiss = cb,
+      onDismissImmediate: _dismissTopToastImmediate,
     ),
   );
   _activeToastEntry = entry;
@@ -87,13 +114,15 @@ class _BabifixTopToastWrapper extends StatefulWidget {
     required this.message,
     required this.title,
     required this.cfg,
-    required this.onDismiss,
+    required this.onRegisterDismiss,
+    required this.onDismissImmediate,
   });
 
   final String message;
   final String title;
   final _ToastConfig cfg;
-  final VoidCallback onDismiss;
+  final void Function(VoidCallback) onRegisterDismiss;
+  final VoidCallback onDismissImmediate;
 
   @override
   State<_BabifixTopToastWrapper> createState() => _BabifixTopToastWrapperState();
@@ -104,17 +133,45 @@ class _BabifixTopToastWrapperState extends State<_BabifixTopToastWrapper>
   late final AnimationController _ctrl;
   late final Animation<Offset> _slide;
   late final Animation<double> _fade;
+  late final Animation<double> _scale;
+  bool _closing = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
-    )..forward();
+      duration: BabifixDesign.durationFast,
+    );
+    final curved = CurvedAnimation(parent: _ctrl, curve: BabifixDesign.curveOut);
     _slide = Tween<Offset>(begin: const Offset(0, -1.0), end: Offset.zero)
-        .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
-    _fade = Tween<double>(begin: 0, end: 1).animate(_ctrl);
+        .animate(curved);
+    _fade = curved;
+    _scale = Tween<double>(begin: 0.95, end: 1.0).animate(curved);
+    widget.onRegisterDismiss(_animateOut);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      _ctrl.value = 1.0;
+    } else if (_ctrl.status == AnimationStatus.dismissed) {
+      _ctrl.forward();
+    }
+  }
+
+  Future<void> _animateOut() async {
+    if (_closing || !mounted) return;
+    _closing = true;
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (!reduce) {
+      try {
+        await _ctrl.reverse();
+      } catch (_) {}
+    }
+    widget.onDismissImmediate();
   }
 
   @override
@@ -132,20 +189,23 @@ class _BabifixTopToastWrapperState extends State<_BabifixTopToastWrapper>
       right: 16,
       child: SlideTransition(
         position: _slide,
-        child: FadeTransition(
-          opacity: _fade,
-          child: Dismissible(
-            key: ValueKey('bx-toast-${widget.title}-${widget.message}'),
-            direction: DismissDirection.up,
-            onDismissed: (_) => widget.onDismiss(),
-            child: Material(
-              color: Colors.transparent,
-              child: GestureDetector(
-                onTap: widget.onDismiss,
-                child: _BabifixToastCard(
-                  message: widget.message,
-                  title: widget.title,
-                  cfg: widget.cfg,
+        child: ScaleTransition(
+          scale: _scale,
+          child: FadeTransition(
+            opacity: _fade,
+            child: Dismissible(
+              key: ValueKey('bx-toast-${widget.title}-${widget.message}'),
+              direction: DismissDirection.up,
+              onDismissed: (_) => widget.onDismissImmediate(),
+              child: Material(
+                color: Colors.transparent,
+                child: GestureDetector(
+                  onTap: _animateOut,
+                  child: _BabifixToastCard(
+                    message: widget.message,
+                    title: widget.title,
+                    cfg: widget.cfg,
+                  ),
                 ),
               ),
             ),

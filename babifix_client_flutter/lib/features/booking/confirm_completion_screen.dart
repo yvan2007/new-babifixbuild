@@ -17,6 +17,7 @@ import 'escrow_quote_screen.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
+import 'lot2a_client_widgets.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 
 class ConfirmCompletionScreen extends StatefulWidget {
@@ -380,8 +381,8 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
                             : isMobile
                                 ? "En confirmant, vous liberez ${fmtMoney(q.netPrestataire)} au prestataire. "
                                     "Cette action est definitive."
-                                : "En confirmant, vous validez que le règlement cash est en règle. "
-                                    "Aucun fonds n'est libéré (la commission est déjà encaissée).",
+                                : "En confirmant, vous validez que le reglement especes est en regle. "
+                                    "Les frais de protection et garantie sont deja valides.",
                         style: const TextStyle(fontSize: 13, height: 1.4),
                       ),
                     ),
@@ -405,6 +406,22 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
                 DevisCardWidget(devis: _devis!, compact: true),
               ],
               const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        final opened = await showClientWarrantyClaimSheet(
+                          context,
+                          reservationReference: widget.reservationReference,
+                        );
+                        if (opened && mounted) {
+                          Navigator.of(context).pop(true);
+                        }
+                      },
+                icon: const Icon(Icons.verified_user_outlined, size: 18),
+                label: const Text('Activer la garantie reprise (SAV 7-14j)'),
+              ),
+              const SizedBox(height: 8),
               CheckboxListTile(
                 value: _accept,
                 onChanged: (v) => setState(() => _accept = v ?? false),
@@ -481,8 +498,8 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
     if (q.isCash) {
       lines.addAll([
         _recapLine(
-          'Deja regle en ligne (commission)',
-          '${fmtMoney(acompteDejaRegle > 0 ? acompteDejaRegle : q.commissionMontant)}  ✓',
+          'Deja regle en ligne (Protection & garantie)',
+          '${fmtMoney(acompteDejaRegle > 0 ? acompteDejaRegle : q.fraisGarantieClientMontant)}  ✓',
           color: BabifixDesign.ciGreen,
         ),
         _recapLine(
@@ -494,13 +511,14 @@ class _ConfirmCompletionScreenState extends State<ConfirmCompletionScreen> {
       ]);
     } else {
       lines.addAll([
-        _recapLine('Commission plateforme (deja retenue)',
-            fmtMoney(q.commissionMontant)),
+        if (q.fraisGarantieClientMontant > 0)
+          _recapLine('Frais de Protection & Garantie',
+              fmtMoney(q.fraisGarantieClientMontant)),
         _recapLine(
             soldeDu
                 ? 'Solde restant a regler en ligne'
-                : 'Verse au prestataire apres confirmation',
-            soldeDu ? fmtMoney(q.amountDueOnline) : fmtMoney(q.netPrestataire),
+                : 'Sequestre protege avant cloture',
+            soldeDu ? fmtMoney(q.amountDueOnline) : fmtMoney(q.totalDevis),
             color: soldeDu ? BabifixDesign.ciBlue : BabifixDesign.ciGreen,
             bold: true),
       ]);

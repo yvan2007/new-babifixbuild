@@ -101,15 +101,22 @@ passe un tableau [ [label, valeur], … ] à admFillDetail(title, rows).
   .pay-filter-reset { padding:7px 12px; font-size:13px; opacity:0.75; text-decoration:underline; color:var(--muted, #64748B); }
   .pay-stat-value { font-size:19px; font-weight:800; font-variant-numeric:tabular-nums; }
   .pay-modal-overlay { display:none; position:fixed; inset:0; width:100vw; height:100dvh; z-index:9999;
-    background:rgba(11,27,52,0.58); backdrop-filter:blur(3px); align-items:center; justify-content:center; padding:20px; }
-  .pay-modal-overlay.open { display:flex; }
+    background:rgba(11,27,52,0.58); backdrop-filter:blur(6px); align-items:center; justify-content:center; padding:20px; }
+  .pay-modal-overlay.open { display:flex; animation: bxPayBackdropIn 0.22s cubic-bezier(0.23, 1, 0.32, 1) both; }
   .pay-modal { width:100%; max-width:460px; background:var(--card, #FFFFFF); color:var(--text, #0B1B34); border-radius:16px;
     border:1px solid var(--border, #E2E8F0); box-shadow:0 16px 40px rgba(11,27,52,0.24);
     max-height:88vh; overflow:auto; }
+  .pay-modal-overlay.open .pay-modal { animation: bxPayModalIn 0.26s cubic-bezier(0.23, 1, 0.32, 1) both; }
+  @keyframes bxPayBackdropIn { from { opacity:0; } to { opacity:1; } }
+  @keyframes bxPayModalIn { from { opacity:0; transform:translateY(14px) scale(0.95); } to { opacity:1; transform:translateY(0) scale(1); } }
   .pay-modal-head { display:flex; align-items:center; justify-content:space-between;
     padding:16px 18px; border-bottom:1px solid var(--border, #E2E8F0); }
   .pay-modal-head h3 { margin:0; font-size:16px; color:var(--text, #0B1B34); font-weight:800; }
-  .pay-modal-close { background:none; border:none; color:var(--muted, #64748B); font-size:26px; cursor:pointer; line-height:1; }
+  .pay-modal-close { width:44px; height:44px; display:inline-flex; align-items:center; justify-content:center; border-radius:10px;
+    background:none; border:none; color:var(--muted, #64748B); font-size:26px; cursor:pointer; line-height:1;
+    transition: background-color 140ms ease, transform 110ms ease; }
+  .pay-modal-close:hover { background:rgba(148,163,184,0.14); color:var(--text, #0B1B34); }
+  .pay-modal-close:active { transform:scale(0.94); }
   .pay-modal-body { padding:8px 18px 18px; }
   .pay-modal-row { display:flex; justify-content:space-between; gap:14px;
     padding:10px 0; border-bottom:1px solid var(--border, rgba(148,163,184,0.16)); }

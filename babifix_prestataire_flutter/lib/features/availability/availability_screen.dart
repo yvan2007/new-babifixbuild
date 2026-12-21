@@ -8,6 +8,7 @@ import '../../babifix_design_system.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import '../requests/lot2a_pro_widgets.dart';
 
 // ─── Palette adaptative (Blanc / Clair / Bleu Sombre) ───────────────────────
 
@@ -162,7 +163,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen>
   @override
   void initState() {
     super.initState();
-    _tab = TabController(length: 2, vsync: this);
+    _tab = TabController(length: 3, vsync: this);
     _loadAll();
   }
 
@@ -1037,6 +1038,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen>
             unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             dividerColor: pal.border,
             tabs: const [
+              Tab(icon: Icon(Icons.calendar_month_rounded, size: 20), text: 'Agenda'),
               Tab(icon: Icon(Icons.schedule_rounded, size: 20), text: 'Créneaux'),
               Tab(icon: Icon(Icons.event_busy_rounded, size: 20), text: 'Congés'),
             ],
@@ -1056,6 +1058,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen>
               : TabBarView(
                   controller: _tab,
                   children: [
+                    const ProAgendaColoredTab(),
                     _SlotsTab(
                       slots: _slots,
                       onAdd: _addSlot,

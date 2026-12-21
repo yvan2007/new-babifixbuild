@@ -193,6 +193,7 @@ def _res_to_dict(res: Reservation, uid: int, frais_mise_en_relation: float | Non
         "prestataire_id": res.assigned_provider_id,
         "montant": res.montant,
         "statut": res.statut,
+        "mission_status": res.mission_status,
         "payment_type": res.payment_type,
         "mobile_money_operator": res.mobile_money_operator,
         "address_label": res.address_label,
@@ -218,9 +219,10 @@ def _res_to_dict(res: Reservation, uid: int, frais_mise_en_relation: float | Non
         "frais_mise_en_relation": frais_mise_en_relation,
         "can_cancel": res.statut
         in ("En attente", "Confirmee", "DEMANDE_ENVOYEE", "DEVIS_EN_COURS",
-            "DEVIS_ENVOYE", "VISITE_DIAGNOSTIC"),
+            "DEVIS_ENVOYE", "DEVIS_ACCEPTE", "VISITE_DIAGNOSTIC",
+            "INTERVENTION_EN_COURS", "En cours"),
         "can_rate": res.statut == "Terminee" and not has_rating,
-        "can_dispute": res.statut in ("Terminee", "En cours")
+        "can_dispute": res.statut in ("En attente client", "Terminee", "En cours", "INTERVENTION_EN_COURS")
         and not res.dispute_ouverte,
         "rated": has_rating,
         "rating_note": res.rating.note if has_rating else None,
@@ -450,6 +452,10 @@ def _res_receipt_extras(res: Reservation) -> dict:
         "garantie_annulee_motif": getattr(res, "garantie_annulee_motif", "") or "",
         "preuve_video_cloture_url": getattr(res, "preuve_video_cloture_url", "") or "",
         "cloture_countdown_end_at": res.cloture_countdown_end_at.isoformat() if getattr(res, "cloture_countdown_end_at", None) else None,
+        "mission_status": res.mission_status,
+        "offline_arrival_synced_at": res.offline_arrival_synced_at.isoformat() if getattr(res, "offline_arrival_synced_at", None) else None,
+        "offline_closing_synced_at": res.offline_closing_synced_at.isoformat() if getattr(res, "offline_closing_synced_at", None) else None,
+        "hardware_pickup": _serialize_hardware_pickup(res),
         "expected_cash_fcfa": int(_q.cash_remainder) if (_q is not None and devis is not None) else int(res.montant_restant or _sous_total),
         "cash_client_declared_amount": str(res.cash_client_declared_amount) if getattr(res, "cash_client_declared_amount", None) is not None else None,
         "cash_prestataire_confirmed_amount": str(res.cash_prestataire_confirmed_amount) if getattr(res, "cash_prestataire_confirmed_amount", None) is not None else None,
@@ -469,6 +475,28 @@ def _res_receipt_extras(res: Reservation) -> dict:
     }
 
 
+def _serialize_hardware_pickup(res: Reservation) -> dict | None:
+    """Expose le bon de commande quincaillerie et code de retrait s'il existe."""
+    try:
+        disb = res.hardware_disbursements.select_related("partner").first()
+        if not disb:
+            return None
+        return {
+            "id": disb.pk,
+            "bon_commande_ref": disb.bon_commande_ref or f"BC-{res.reference}",
+            "pickup_code": disb.pickup_code or "",
+            "partner_nom": getattr(disb.partner, "nom", "") or "",
+            "partner_commune": getattr(disb.partner, "commune", "") or "",
+            "partner_adresse": getattr(disb.partner, "adresse", "") or "",
+            "amount_fcfa": float(disb.amount_fcfa or 0),
+            "statut": disb.statut,
+            "pickup_verified_at": disb.pickup_verified_at.isoformat() if disb.pickup_verified_at else None,
+            "payload": disb.bon_commande_payload or {},
+        }
+    except Exception:
+        return None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. POST /api/client/reservations/<ref>/cancel  :  annuler
 # ─────────────────────────────────────────────────────────────────────────────
@@ -486,12 +514,14 @@ def api_client_cancel_reservation(request, reference):
         "DEMANDE_ENVOYEE",
         "DEVIS_EN_COURS",
         "DEVIS_ENVOYE",
+        "DEVIS_ACCEPTE",
         "VISITE_DIAGNOSTIC",
+        "INTERVENTION_EN_COURS",
+        "En cours",
     ):
         return JsonResponse(
             {"error": "cannot_cancel", "statut": res.statut}, status=400
         )
-    # Motif d'annulation (optionnel) saisi par le client.
     motif = ""
     try:
         payload = json.loads(request.body or b"{}")
@@ -499,16 +529,19 @@ def api_client_cancel_reservation(request, reference):
     except (json.JSONDecodeError, TypeError):
         pass
     statut_avant = res.statut
+    from .services.cancellation_service import CancellationService
+
     with transaction.atomic():
-        res.statut = Reservation.Status.CANCELLED
-        fields = ["statut"]
-        if motif:
+        cancel_res = CancellationService.cancel(res, by="CLIENT", motif=motif)
+        if not cancel_res.ok:
+            return JsonResponse(
+                {"error": cancel_res.detail or "cannot_cancel", "statut": res.statut},
+                status=400,
+            )
+        fields = []
+        if motif and not res.cancellation_reason:
             res.cancellation_reason = motif
             fields.append("cancellation_reason")
-
-        # ── Reglement de la caution de visite (Phase 3) ──────────────────────
-        # Visite deja effectuee : le presta garde la caution ; sinon : remboursee
-        # au client (commission plateforme neutralisee proprement).
         if (
             res.caution_payee
             and not res.caution_deduite
@@ -537,10 +570,9 @@ def api_client_cancel_reservation(request, reference):
                         )
             except Exception:
                 pass
+        if fields:
+            res.save(update_fields=fields)
 
-        res.save(update_fields=fields)
-
-        # ── Score de fiabilite + detection anti-contournement (Phase 4) ──────
         try:
             from adminpanel.services.reliability_service import ReliabilityService
             _stage = "after_devis" if statut_avant == "DEVIS_ENVOYE" else "before_devis"
@@ -548,21 +580,22 @@ def api_client_cancel_reservation(request, reference):
         except Exception:
             pass
 
-        # Notifier le prestataire
         if res.prestataire_user_id:
             Notification.objects.create(
-                title=f"Réservation {reference} annulée par le client"
+                title=f"Reservation {reference} annulee par le client"
                 + (f" : {motif}" if motif else ""),
                 user_id=res.prestataire_user_id,
             )
-    if res.prestataire_user_id:
-        _schedule(
-            user_ids=[res.prestataire_user_id],
-            title="Réservation annulée",
-            body=f"Le client a annulé la réservation {reference}.",
-            data={"type": "reservation_cancelled", "reference": reference},
-        )
-    return JsonResponse({"ok": True, "statut": res.statut})
+
+    res.refresh_from_db()
+    return JsonResponse({
+        "ok": True,
+        "statut": res.statut,
+        "mission_status": res.mission_status,
+        "cancellation_stage": cancel_res.stage,
+        "refund_owed_fcfa": cancel_res.refund_owed_fcfa,
+        "presta_credited_fcfa": cancel_res.presta_credited_fcfa,
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -578,7 +611,7 @@ def api_client_open_dispute(request, reference):
         return JsonResponse({"error": "not_found"}, status=404)
     if res.dispute_ouverte:
         return JsonResponse({"error": "dispute_already_open"}, status=400)
-    if res.statut not in ("Terminee", "En cours"):
+    if res.statut not in ("En attente client", "Terminee", "En cours", "INTERVENTION_EN_COURS"):
         return JsonResponse(
             {"error": "cannot_dispute", "statut": res.statut}, status=400
         )
@@ -589,20 +622,48 @@ def api_client_open_dispute(request, reference):
     motif = str(payload.get("motif", "") or "").strip()
     if not motif:
         return JsonResponse({"error": "motif_required"}, status=400)
+    categorie = str(payload.get("categorie", "autre") or "autre").strip()[:32]
+    priorite = (
+        Dispute.Priority.HIGH
+        if str(payload.get("priorite", "")).upper() in ("HIGH", "HAUTE", "URGENT")
+        or categorie in ("travail_non_fait", "degats", "prix_non_conforme", "comportement")
+        else Dispute.Priority.MEDIUM
+    )
     ref_litige = f"LIT-{uuid.uuid4().hex[:8].upper()}"
     with transaction.atomic():
         Dispute.objects.create(
             reference=ref_litige,
             motif=motif[:200],
+            categorie=categorie,
             client=res.client,
             prestataire=res.prestataire,
-            priorite=Dispute.Priority.MEDIUM,
+            priorite=priorite,
             decision=Dispute.Decision.OPEN,
             reservation=res,
         )
         res.dispute_ouverte = True
         res.save(update_fields=["dispute_ouverte"])
-    return JsonResponse({"ok": True, "litige_reference": ref_litige})
+        if res.prestataire_user_id:
+            Notification.objects.create(
+                user_id=res.prestataire_user_id,
+                title=f"Litige ouvert : {res.reference}",
+                body=f"Litige {ref_litige} ouvert ({motif[:120]}). Le compte a rebours 48h et le sequestre sont geles.",
+                notif_type=Notification.NotifType.RESERVATION,
+                reference=res.reference,
+            )
+    if res.prestataire_user_id:
+        _schedule(
+            [res.prestataire_user_id],
+            f"Litige ouvert ({res.reference})",
+            "Reclamation client enregistree : liberation 48h gelee pendant arbitrage.",
+            {"type": "dispute.opened", "reference": res.reference, "litige": ref_litige},
+        )
+    return JsonResponse({
+        "ok": True,
+        "litige_reference": ref_litige,
+        "timer_48h_frozen": True,
+        "mission_status": res.mission_status,
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1206,12 +1267,14 @@ def api_prestataire_rate_client(request, reference):
         existing = ClientRating.objects.filter(reservation=res).first()
         if existing:
             return JsonResponse(
-                {
-                    "rated": True,
-                    "note": existing.note,
-                    "commentaire": existing.commentaire,
-                }
-            )
+            {
+                "rated": True,
+                "note": existing.note,
+                "commentaire": existing.commentaire,
+                "tags": getattr(existing, "tags", []) or [],
+                "severity": getattr(existing, "severity", "normal") or "normal",
+            }
+        )
         return JsonResponse({"rated": False})
     # POST
     if ClientRating.objects.filter(reservation=res).exists():
@@ -1224,14 +1287,23 @@ def api_prestataire_rate_client(request, reference):
     if note < 1 or note > 5:
         return JsonResponse({"error": "note_1_to_5"}, status=400)
     commentaire = str(payload.get("commentaire", "") or "")[:1000]
-    ClientRating.objects.create(
+    raw_tags = payload.get("tags") or []
+    tags = [str(t).strip()[:60] for t in raw_tags if str(t).strip()][:10] if isinstance(raw_tags, list) else []
+    severity = str(payload.get("severity", "normal") or "normal").strip().lower()
+    if severity not in ("normal", "bad_faith", "grave"):
+        severity = "normal"
+    rating_obj = ClientRating.objects.create(
         reservation=res,
         prestataire_user_id=uid,
         client_user=res.client_user,
         note=note,
         commentaire=commentaire,
+        tags=tags,
+        severity=severity,
     )
-    return JsonResponse({"ok": True})
+    from .services.lot2a_terrain_service import ClientRiskService
+    risk_out = ClientRiskService.record_rating_and_update_risk(rating_obj)
+    return JsonResponse({"ok": True, "risk": risk_out})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1490,13 +1562,16 @@ def api_payment_quote(request, reference):
         return JsonResponse({"error": "forbidden"}, status=403)
     quote = EscrowService.quote(res)
     from .models import Devis as _Devis
-    _dev_obj = _Devis.objects.filter(pk=quote.devis_id).only("remise").first() if quote.devis_id else None
+    from .services.lot2a_terrain_service import ClientRiskService, format_client_price_breakdown
+    _dev_obj = _Devis.objects.filter(pk=quote.devis_id).first() if quote.devis_id else None
+    client_breakdown = format_client_price_breakdown(res, _dev_obj)
+    risk_flags = ClientRiskService.get_risk_flags(res.client_user) if res.client_user_id else {"cash_disabled": False}
     caution_ded = (
         float(res.caution_montant or 0)
         if getattr(res, "caution_deduite", False)
         else 0.0
     )
-    return JsonResponse({
+    payload_out = {
         "reference": res.reference,
         "reservation_id": res.id,
         "payment_type": res.payment_type,
@@ -1508,16 +1583,13 @@ def api_payment_quote(request, reference):
         "total_main_oeuvre": float(quote.total_main_oeuvre),
         "fournitures_mode": quote.fournitures_mode,
         "quincaillerie_montant": float(quote.quincaillerie_montant),
-        "commission_pro_montant": float(quote.commission_pro_montant),
-        "commission_part_pro_pct": quote.commission_part_pro_pct,
         "frais_garantie_client_montant": float(quote.frais_garantie_client_montant),
         "frais_garantie_client_pct": quote.frais_garantie_client_pct,
         "remise_artisan": float(getattr(_dev_obj, "remise", 0) or 0) if _dev_obj else 0.0,
         "caution_deduite_montant": caution_ded,
         "remise_fidelite": float(getattr(res, "remise_fidelite", 0) or 0),
-        "commission_montant": float(quote.commission_montant),
-        "commission_rate": quote.commission_rate,
-        "net_prestataire": float(quote.net_prestataire),
+        "client_price_breakdown": client_breakdown,
+        "cash_disabled": bool(risk_flags.get("cash_disabled")),
         "amount_due_online": float(quote.amount_due),
         "cash_minimum_surplus": float(quote.cash_minimum_surplus),
         "cash_remainder_due_to_provider": float(quote.cash_remainder),
@@ -1531,7 +1603,16 @@ def api_payment_quote(request, reference):
         # de paiement (plus de double selection).
         "mobile_money_operator": res.mobile_money_operator or "",
         "funds_released_at": res.funds_released_at.isoformat() if res.funds_released_at else None,
-    })
+    }
+    if is_presta or role == "admin":
+        payload_out.update({
+            "commission_pro_montant": float(quote.commission_pro_montant),
+            "commission_part_pro_pct": quote.commission_part_pro_pct,
+            "commission_montant": float(quote.commission_montant),
+            "commission_rate": quote.commission_rate,
+            "net_prestataire": float(quote.net_prestataire),
+        })
+    return JsonResponse(payload_out)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1795,4 +1876,352 @@ def api_prestataire_sos_claim(request, reference: str):
         )
     _ok, body, code = claim_sos_mission(prov, reference)
     return JsonResponse(body, status=code)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Workflows Bout en Bout : OTP Telephone (SMS/WA), Ack Push, Sync Hors-Ligne, Retrait Quincaillerie
+# ─────────────────────────────────────────────────────────────────────────────
+@csrf_exempt
+@require_http_methods(["POST"])
+def api_auth_send_phone_otp(request):
+    """POST /api/auth/send-phone-otp/ : envoie un OTP 6 chiffres par SMS ou WhatsApp."""
+    from .services.phone_otp_service import normalize_phone_e164, send_phone_otp
+    from .throttle import check_rate_limit, rate_limited_response
+
+    if check_rate_limit(request, "send_phone_otp", max_requests=4, window=120):
+        return rate_limited_response()
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+
+    raw_phone = str(body.get("phone_e164") or body.get("phone") or "").strip()
+    channel = str(body.get("channel") or "sms").strip().lower()
+    norm = normalize_phone_e164(raw_phone)
+    if not norm:
+        return JsonResponse({"error": "invalid_phone", "message": "Numero de telephone requis."}, status=400)
+
+    res = send_phone_otp(norm, channel=channel)
+    if not res.get("ok"):
+        return JsonResponse(res, status=400)
+    return JsonResponse(res, status=200)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def api_auth_verify_phone_otp(request):
+    """POST /api/auth/verify-phone-otp/ : verifie OTP telephone (login auto ou preuve inscription)."""
+    from .services.phone_otp_service import verify_phone_otp
+    from .throttle import check_rate_limit, rate_limited_response
+    from .views import _check_expected_app_role_and_active
+
+    if check_rate_limit(request, "verify_phone_otp", max_requests=6, window=60):
+        return rate_limited_response()
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+
+    raw_phone = str(body.get("phone_e164") or body.get("phone") or "").strip()
+    otp = str(body.get("otp") or body.get("code") or "").strip()
+    app_role = str(body.get("app_role") or body.get("role") or "").strip().lower()
+    mode = str(body.get("mode") or "auto").strip().lower()
+
+    res = verify_phone_otp(raw_phone, otp, expected_role=None)
+    if not res.get("ok"):
+        return JsonResponse(res, status=400)
+
+    profile = res.get("profile")
+    if profile is not None and mode != "signup_only":
+        role_err = _check_expected_app_role_and_active(profile, app_role)
+        if role_err is not None:
+            return role_err
+        user = profile.user
+        token = create_token(user.id, profile.role)
+        refresh = create_refresh_token(user.id, profile.role)
+        return JsonResponse({
+            "ok": True,
+            "verified": True,
+            "existing_account": True,
+            "phone_e164": res["phone_e164"],
+            "phone_verified": True,
+            "token": token,
+            "access": token,
+            "refresh": refresh,
+            "role": profile.role,
+            "username": user.username,
+            "name": (user.first_name or user.username),
+            "phone_verification_proof": res["proof"],
+        })
+
+    return JsonResponse({
+        "ok": True,
+        "verified": True,
+        "existing_account": False,
+        "phone_e164": res["phone_e164"],
+        "phone_verification_proof": res["proof"],
+    })
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_api_auth(["prestataire", "admin"])
+def api_prestataire_ack_dispatch(request, reference):
+    """POST /api/prestataire/requests/<ref>/ack/ : acquitte reception push (stoppe fallback 2 min)."""
+    res = Reservation.objects.filter(reference=reference).first()
+    if not res:
+        return JsonResponse({"error": "not_found"}, status=404)
+    if request.api_role != "admin":
+        prov = Provider.objects.filter(user_id=request.api_user_id).first()
+        if not prov or res.assigned_provider_id != prov.pk:
+            return JsonResponse({"error": "not_authorized"}, status=403)
+    if not res.push_acked_at:
+        res.push_acked_at = timezone.now()
+        res.save(update_fields=["push_acked_at"])
+    return JsonResponse({
+        "ok": True,
+        "reference": res.reference,
+        "push_acked_at": res.push_acked_at.isoformat(),
+    })
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_api_auth(["prestataire", "admin"])
+def api_prestataire_offline_sync(request, reference):
+    """POST /api/prestataire/requests/<ref>/offline-sync/
+    Synchronise en differe le scan QR d'arrivee et/ou la video de cloture 10s enregistres hors reseau.
+    """
+    from datetime import datetime
+    from .models import PlatformConfig
+    from .views import transition_reservation
+    from .views_verify import _extract_qr_code, _verify_wallet_qr_code, sign_wallet_qr_code
+
+    res = Reservation.objects.select_related("assigned_provider").filter(reference=reference).first()
+    if not res:
+        return JsonResponse({"error": "not_found"}, status=404)
+    prov = Provider.objects.filter(user_id=request.api_user_id).first()
+    if request.api_role != "admin" and (not prov or res.assigned_provider_id != prov.pk):
+        return JsonResponse({"error": "not_authorized"}, status=403)
+
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+
+    now = timezone.now()
+
+    def _parse_dt(raw):
+        if not raw:
+            return now
+        try:
+            dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+            if timezone.is_naive(dt):
+                dt = timezone.make_aware(dt, timezone.get_current_timezone())
+            if dt > now + timedelta(minutes=5) or (res.created_at and dt < res.created_at - timedelta(minutes=5)):
+                return now
+            return dt
+        except ValueError:
+            return now
+
+    out = {
+        "ok": True,
+        "reference": res.reference,
+        "arrival_synced": False,
+        "closing_synced": False,
+        "cash_synced": False,
+    }
+
+    # 1. Synchronisation scan QR d'arrivee hors-ligne
+    raw_qr = (body.get("arrival_qr_code") or "").strip()
+    if raw_qr and not res.arrival_qr_verified:
+        kind, code = _extract_qr_code(raw_qr)
+        matched_pid = None
+        if res.arrival_qr_token and raw_qr == res.arrival_qr_token:
+            matched_pid = res.assigned_provider_id
+        else:
+            obj_pro = _verify_wallet_qr_code("pro", code)
+            if obj_pro and obj_pro.isdigit():
+                matched_pid = int(obj_pro)
+            elif not kind and res.assigned_provider_id:
+                expected = sign_wallet_qr_code("arrival", f"{res.reference}:{res.assigned_provider_id}")
+                if raw_qr == expected:
+                    matched_pid = res.assigned_provider_id
+        if not res.assigned_provider_id or matched_pid != res.assigned_provider_id:
+            return JsonResponse({"error": "apprenti_non_autorise"}, status=403)
+
+        rec_arr = _parse_dt(body.get("arrival_recorded_at"))
+        res.arrival_qr_verified = True
+        res.arrival_qr_verified_at = rec_arr
+        res.offline_arrival_recorded_at = rec_arr
+        res.offline_arrival_synced_at = now
+        res.garantie_active = True
+        res.garantie_annulee_motif = ""
+        res.save(update_fields=[
+            "arrival_qr_verified",
+            "arrival_qr_verified_at",
+            "offline_arrival_recorded_at",
+            "offline_arrival_synced_at",
+            "garantie_active",
+            "garantie_annulee_motif",
+        ])
+        try:
+            from .services.lot2b_smart_diaspora_service import LiveTrackingService
+
+            LiveTrackingService.stop_on_arrival(res)
+        except Exception:
+            pass
+        out["arrival_synced"] = True
+
+    # 2. Synchronisation video de cloture 10s hors-ligne
+    video_url = (body.get("closing_video_url") or body.get("preuve_video_url") or "").strip()
+    if video_url:
+        try:
+            duree_sec = int(body.get("duree_sec") or 0)
+        except (TypeError, ValueError):
+            duree_sec = 0
+        if duree_sec and duree_sec < 10:
+            return JsonResponse({"error": "video_trop_courte"}, status=400)
+        from decimal import Decimal as _DecPart
+        from .models import Devis as _DevisSync
+        old_part_shown = bool(body.get("old_part_shown_in_video", res.old_part_shown_in_video))
+        old_part_url = str(body.get("old_part_proof_url") or res.old_part_proof_url or "").strip()[:500]
+        _dev_sync = _DevisSync.objects.filter(reservation=res, est_estimation=False).order_by("-created_at").first()
+        _has_parts_sync = bool(_dev_sync and _DecPart(str(_dev_sync.total_fournitures or 0)) > 0)
+        if _has_parts_sync and not old_part_shown and not old_part_url:
+            return JsonResponse({"error": "old_part_proof_required"}, status=400)
+
+        rec_cls = _parse_dt(body.get("closing_recorded_at"))
+        cfg = PlatformConfig.get_solo()
+        countdown_hours = int(getattr(cfg, "escrow_auto_confirm_hours", 48) or 48)
+        countdown_end = now + timedelta(hours=countdown_hours)
+        extra_done = {
+            "prestation_terminee_at": rec_cls,
+            "cloture_countdown_end_at": countdown_end,
+            "preuve_video_cloture_url": video_url[:500],
+            "preuve_video_cloture_duree_sec": max(10, duree_sec),
+            "offline_closing_recorded_at": rec_cls,
+            "offline_closing_synced_at": now,
+            "old_part_shown_in_video": old_part_shown,
+            "old_part_proof_url": old_part_url,
+        }
+        if res.statut not in ("En attente client", "Terminee"):
+            transition_reservation(res, "En attente client", request=request, extra_fields=extra_done)
+        else:
+            for k, v in extra_done.items():
+                setattr(res, k, v)
+            res.save(update_fields=list(extra_done.keys()))
+        if getattr(res, "pro_site_id", None):
+            from .services.b2b_service import B2BService
+            out["b2b_settlement"] = B2BService.settle_intervention_at_closing(res)
+        out["closing_synced"] = True
+
+    # 3. Synchronisation double confirmation especes hors-ligne (montant exact verrouille)
+    cash_amt_raw = body.get("cash_confirm_amount_fcfa")
+    if cash_amt_raw is not None:
+        from decimal import Decimal
+        from django.db import transaction as db_tx
+        from .models import Payment
+        from .services.escrow_service import EscrowService
+
+        if res.payment_type != Reservation.PaymentType.ESPECES:
+            return JsonResponse({"error": "not_cash_reservation"}, status=400)
+        try:
+            sub_dec = Decimal(str(cash_amt_raw))
+        except Exception:
+            return JsonResponse({"error": "invalid_amount_fcfa"}, status=400)
+
+        q_cash = EscrowService.quote(res)
+        expected_cash = (
+            q_cash.cash_remainder
+            if q_cash.devis_id
+            else (res.montant_restant or res.montant or Decimal("0"))
+        )
+        if abs(sub_dec - expected_cash) > Decimal("1"):
+            return JsonResponse(
+                {"error": "cash_amount_mismatch", "expected_cash_fcfa": int(expected_cash)},
+                status=400,
+            )
+        if res.cash_client_declared_amount is not None and abs(sub_dec - res.cash_client_declared_amount) > Decimal("1"):
+            return JsonResponse(
+                {"error": "cash_amount_mismatch", "expected_cash_fcfa": int(expected_cash)},
+                status=400,
+            )
+
+        rec_cash = _parse_dt(body.get("cash_confirm_recorded_at"))
+        with db_tx.atomic():
+            if not res.cash_prestataire_confirmed_at:
+                res.cash_prestataire_confirmed_at = rec_cash
+                res.cash_prestataire_confirmed_amount = sub_dec
+            res.offline_cash_recorded_at = res.offline_cash_recorded_at or rec_cash
+            res.offline_cash_synced_at = now
+            if res.cash_client_declared_at:
+                res.cash_admin_validated_at = now
+                res.cash_flow_status = Reservation.CashFlowStatus.VALIDATED
+                res.solde_valide = True
+                commission_val = q_cash.commission_montant if q_cash.devis_id else (res.commission or Decimal("0"))
+                net_cash = q_cash.cash_remainder if q_cash.devis_id else max(Decimal("0"), (res.montant or Decimal("0")) - commission_val)
+                res.commission = commission_val
+                Payment.objects.get_or_create(
+                    reference=f"PAY-CASH-{res.reference}",
+                    defaults={
+                        "client": res.client,
+                        "prestataire": res.prestataire,
+                        "montant": net_cash,
+                        "commission": Decimal("0"),
+                        "etat": Payment.State.COMPLETE,
+                        "reservation": res,
+                        "type_paiement": Payment.TypePaiement.ESPECES,
+                        "valide_par_admin": True,
+                    },
+                )
+                res.save(update_fields=[
+                    "cash_prestataire_confirmed_at",
+                    "cash_prestataire_confirmed_amount",
+                    "offline_cash_recorded_at",
+                    "offline_cash_synced_at",
+                    "cash_admin_validated_at",
+                    "cash_flow_status",
+                    "solde_valide",
+                    "commission",
+                ])
+                try:
+                    EscrowService.release_funds(res)
+                except Exception:
+                    pass
+            else:
+                res.cash_flow_status = Reservation.CashFlowStatus.PENDING_ADMIN
+                res.save(update_fields=[
+                    "cash_prestataire_confirmed_at",
+                    "cash_prestataire_confirmed_amount",
+                    "offline_cash_recorded_at",
+                    "offline_cash_synced_at",
+                    "cash_flow_status",
+                ])
+        out["cash_synced"] = True
+        out["cash_flow_status"] = res.cash_flow_status
+
+    res.refresh_from_db()
+    out["mission_status"] = res.mission_status
+    return JsonResponse(out, status=200)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_api_auth(["prestataire", "admin"])
+def api_hardware_verify_pickup(request):
+    """POST /api/hardware/verify-pickup/ : valide un code de retrait quincaillerie partenaire."""
+    from .services.escrow_service import EscrowService
+
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "invalid_json"}, status=400)
+    code = str(body.get("pickup_code") or body.get("code") or "").strip()
+    pid = body.get("partner_id")
+    partner_id = int(pid) if str(pid).isdigit() else None
+    result = EscrowService.verify_hardware_pickup(code, partner_id=partner_id)
+    if result.get("error"):
+        return JsonResponse(result, status=400)
+    return JsonResponse(result, status=200)
 

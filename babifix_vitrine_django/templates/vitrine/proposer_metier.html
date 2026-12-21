@@ -42,7 +42,16 @@
       <div data-reveal>
         <h2 style="font-size:20px;font-weight:800;color:var(--bx-ink);margin-bottom:14px;">Métiers déjà proposés par la communauté</h2>
         <div class="pm-list" id="pmList">
-          <div class="bx-card" style="text-align:center;color:var(--bx-muted);">Chargement des propositions...</div>
+          <div class="bx-card" aria-busy="true" aria-label="Chargement des propositions">
+            <div class="bx-skeleton" style="height:18px;width:54%;margin-bottom:10px;"></div>
+            <div class="bx-skeleton" style="height:8px;width:100%;margin-bottom:8px;"></div>
+            <div class="bx-skeleton" style="height:12px;width:32%;"></div>
+          </div>
+          <div class="bx-card" aria-hidden="true" style="margin-top:10px;">
+            <div class="bx-skeleton" style="height:18px;width:48%;margin-bottom:10px;"></div>
+            <div class="bx-skeleton" style="height:8px;width:100%;margin-bottom:8px;"></div>
+            <div class="bx-skeleton" style="height:12px;width:28%;"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -140,10 +149,23 @@
       ev.preventDefault();
       var nom = (nomEl.value || '').trim();
       var email = (emailEl.value || '').trim();
-      if (nom.length < 2) { showMsg('Indiquez le nom du métier.', false); return; }
-      if (email.indexOf('@') === -1) { showMsg('Entrez un email valide pour être prévenu.', false); return; }
-      btn.disabled = true;
-      btn.textContent = 'Envoi...';
+      var ui = window.BabifixMotionUI;
+      if (nom.length < 2) {
+        showMsg('Indiquez le nom du métier.', false);
+        if (ui) ui.setButtonState(btn, 'error', 'Nom requis');
+        return;
+      }
+      if (email.indexOf('@') === -1) {
+        showMsg('Entrez un email valide pour être prévenu.', false);
+        if (ui) ui.setButtonState(btn, 'error', 'Email invalide');
+        return;
+      }
+      if (ui) {
+        ui.setButtonState(btn, 'loading', 'Enregistrement...');
+      } else {
+        btn.disabled = true;
+        btn.textContent = 'Envoi...';
+      }
       fetch(API + '/api/public/metiers/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -152,17 +174,38 @@
       .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
       .then(function (res) {
         if (res.j && res.j.ok) {
-          showMsg(res.j.already ? 'Vous aviez déjà soutenu ce métier, merci !' : 'Merci ! Votre proposition est enregistrée.', true);
+          var okText = res.j.already ? 'Vous aviez déjà soutenu ce métier, merci !' : 'Merci ! Votre proposition est enregistrée.';
+          showMsg(okText, true);
+          if (ui) {
+            ui.setButtonState(btn, 'success', res.j.already ? 'Soutien déjà compté' : 'Proposition enregistrée');
+            ui.showToast('BABIFIX Communauté', okText, 'success');
+          } else {
+            btn.disabled = false;
+            btn.textContent = 'Proposer / Soutenir ce métier';
+          }
           nomEl.value = '';
           load();
         } else {
-          showMsg((res.j && res.j.error) ? ('Erreur : ' + res.j.error) : 'Service temporairement indisponible.', false);
+          var errText = (res.j && res.j.error) ? ('Erreur : ' + res.j.error) : 'Service temporairement indisponible.';
+          showMsg(errText, false);
+          if (ui) {
+            ui.setButtonState(btn, 'error', 'Échec envoi');
+            ui.showToast('Enregistrement impossible', errText, 'error');
+          } else {
+            btn.disabled = false;
+            btn.textContent = 'Proposer / Soutenir ce métier';
+          }
         }
       })
-      .catch(function () { showMsg('Connexion impossible, réessayez.', false); })
-      .finally(function () {
-        btn.disabled = false;
-        btn.textContent = 'Proposer / Soutenir ce métier';
+      .catch(function () {
+        showMsg('Connexion impossible, réessayez.', false);
+        if (ui) {
+          ui.setButtonState(btn, 'error', 'Hors ligne');
+          ui.showToast('Connexion impossible', 'Vérifiez votre réseau et réessayez.', 'error');
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Proposer / Soutenir ce métier';
+        }
       });
     });
   }

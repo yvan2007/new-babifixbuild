@@ -1696,6 +1696,22 @@ def api_prestataire_contrat(request):
     ).count()
     nb_demandes = Reservation.objects.filter(prestataire_user_id=user_id).count()
 
+    from .models import DigitalContract
+    from .services.digital_contract_service import ensure_contract, serialize_contract
+
+    b2c_ctr = ensure_contract(DigitalContract.ContractType.B2C_ARTISAN, provider=provider)
+    tf_ctr = (
+        ensure_contract(DigitalContract.ContractType.B2B_TASK_FORCE, provider=provider)
+        if getattr(provider, "is_task_force_b2b", False)
+        else None
+    )
+    signed_contracts = [
+        serialize_contract(c, request=request)
+        for c in DigitalContract.objects.filter(
+            provider=provider, status=DigitalContract.Status.SIGNED
+        ).order_by("-signed_at")[:10]
+    ]
+
     return JsonResponse({
         "nom": provider.nom,
         "specialite": provider.specialite,
@@ -1706,119 +1722,15 @@ def api_prestataire_contrat(request):
         "is_premium": provider.is_premium,
         "premium_tier": provider.premium_tier or "standard",
         "is_certified": provider.is_certified,
+        "is_task_force_b2b": bool(getattr(provider, "is_task_force_b2b", False)),
         "certified_at": provider.certified_at.isoformat() if provider.certified_at else None,
         "nb_missions": nb_missions,
         "nb_demandes": nb_demandes,
         "average_rating": provider.average_rating,
         "rating_count": provider.rating_count,
-        "clauses": [
-            {
-                "titre": "Engagement de qualité",
-                "contenu": "Le prestataire s'engage à réaliser les prestations avec soin, dans les délais convenus et selon les standards professionnels BABIFIX.",
-            },
-            {
-                "titre": "Commission BABIFIX",
-                "contenu": (
-                    f"BABIFIX prélève une commission de {commission_effective}% sur le montant "
-                    "du devis de chaque prestation réalisée via la plateforme. Cette commission "
-                    "est déduite de la part du prestataire : elle n'est JAMAIS ajoutée au prix "
-                    "payé par le client. Elle couvre les frais de paiement, la mise en relation "
-                    "et le support."
-                ),
-            },
-            {
-                "titre": "Abonnement Pro (commission réduite)",
-                "contenu": (
-                    f"Le taux de base est de {commission_rate}%. Un abonnement Pro le réduit : "
-                    "Silver (7 500 F/mois) et Gold (15 000 F/mois) donnent un taux dégressif. "
-                    "Le taux appliqué est figé au moment de l'envoi du devis et affiché dans "
-                    "l'application avant chaque envoi."
-                ),
-            },
-            {
-                "titre": "Visite de diagnostic et transport",
-                "contenu": (
-                    "Lorsqu'une visite est nécessaire, le client règle un défraiement de "
-                    "transport (plafonné à 5 000 F), qui vous est reversé À 100% : BABIFIX ne "
-                    "prélève aucune commission dessus. Il vous est crédité dès que vous "
-                    "déclarez la visite effectuée, même si le chantier ne se fait pas. "
-                    f"BABIFIX facture séparément au client {frais_mer} F de frais de mise en "
-                    "relation. Le transport est déduit du devis final : le client ne le paie "
-                    "jamais deux fois. Il n'est pas remboursable, sauf litige après analyse."
-                ),
-            },
-            {
-                "titre": "Paiement sécurisé (séquestre)",
-                "contenu": (
-                    "Les paiements en ligne sont bloqués en séquestre : acompte de 30% à "
-                    "l'acceptation du devis, solde de 70% en fin d'intervention. Les fonds "
-                    "vous sont libérés sur votre wallet APRÈS confirmation de la prestation "
-                    "par le client. En cas de litige ouvert, les fonds sont gelés jusqu'à "
-                    "la décision de BABIFIX."
-                ),
-            },
-            {
-                "titre": "Interdiction de contourner la plateforme",
-                "contenu": (
-                    "Toute prestation issue d'une mise en relation BABIFIX doit être devisée "
-                    "et réglée VIA la plateforme. Traiter directement avec un client rencontré "
-                    "grâce à BABIFIX, notamment après une visite de diagnostic payée, sans "
-                    "envoyer de devis sur l'application, constitue une faute grave."
-                ),
-            },
-            {
-                "titre": "Score de fiabilité et détection",
-                "contenu": (
-                    "Un score de fiabilité (0 à 100) est associé à votre compte et visible "
-                    "dans l'application. Une visite payée par le client puis déclarée "
-                    "effectuée SANS aucun devis envoyé est automatiquement signalée et fait "
-                    "baisser ce score. Les rendez-vous non honorés le font également baisser."
-                ),
-            },
-            {
-                "titre": "Suspension automatique",
-                "contenu": (
-                    f"Votre compte est suspendu AUTOMATIQUEMENT si votre score de fiabilité "
-                    f"descend sous {seuil_suspension}, ou si {max_visites_suspectes} visites "
-                    "suspectes sont constatées. La suspension bloque la connexion et l'accès "
-                    "aux demandes. La réactivation relève d'un examen par BABIFIX. Vous êtes "
-                    "averti dans l'application avant d'atteindre ces seuils."
-                ),
-            },
-            {
-                "titre": "Identité et vérification",
-                "contenu": "Le prestataire confirme avoir fourni des documents d'identité valides (CNI, selfie) et accepte que BABIFIX les conserve pour des vérifications réglementaires.",
-            },
-            {
-                "titre": "Disponibilité et réactivité",
-                "contenu": "Le prestataire s'engage à répondre aux demandes dans les 48 heures. Un taux de refus élevé ou une inactivité prolongée peut entraîner la suspension du compte.",
-            },
-            {
-                "titre": "Conduite professionnelle",
-                "contenu": "Le prestataire garantit un comportement respectueux envers les clients. Tout manquement constaté pourra entraîner la suspension immédiate du compte.",
-            },
-            {
-                "titre": "Paiements et retraits",
-                "contenu": "Les gains nets sont crédités sur le wallet BABIFIX après confirmation du paiement client. Les retraits vers Mobile Money sont traités sous 24 : 72 heures ouvrées.",
-            },
-            {
-                "titre": "Programme de fidélité client",
-                "contenu": (
-                    "Les remises de fidélité accordées aux clients sont intégralement à la "
-                    "charge de BABIFIX : elles sont déduites de la commission, jamais de votre "
-                    "rémunération. Votre net reste identique."
-                ),
-            },
-            {
-                "titre": "Résiliation",
-                "contenu": "Le prestataire peut résilier son compte à tout moment depuis les paramètres de l'app. BABIFIX se réserve le droit de suspendre un compte en cas de non-respect de la charte.",
-            },
-        ],
+        "clauses": b2c_ctr.clauses_snapshot or [],
         "contrat_version": CONTRAT_VERSION,
         "contrat_accepte_at": provider.contrat_accepte_at.isoformat() if provider.contrat_accepte_at else None,
-        # Signé = accepté ET dans la version EN COURS. Un changement matériel de
-        # clause (ex. suspension automatique) exige une nouvelle acceptation :
-        # on n'applique pas une règle à quelqu'un qui ne l'a jamais signée.
         "contrat_signe": (
             provider.contrat_accepte_at is not None
             and (provider.contrat_version or "") == CONTRAT_VERSION
@@ -1828,6 +1740,10 @@ def api_prestataire_contrat(request):
             provider.contrat_accepte_at is not None
             and (provider.contrat_version or "") != CONTRAT_VERSION
         ),
+        "active_contract": serialize_contract(b2c_ctr, request=request),
+        "task_force_avenant": serialize_contract(tf_ctr, request=request) if tf_ctr else None,
+        "signed_contracts": signed_contracts,
+        "assistants_policy": provider.get_assistant_policy(),
     })
 
 
@@ -1854,43 +1770,53 @@ def api_prestataire_contrat_sign(request):
     version = CONTRAT_VERSION
     now = timezone.now()
     import hashlib as _hashlib
-
-    xff = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    ip_addr = (
-        xff.split(",")[0].strip()[:64]
-        if xff
-        else str(request.META.get("REMOTE_ADDR", "") or "")[:64]
+    from .models import DigitalContract
+    from .services.digital_contract_service import (
+        ensure_contract,
+        extract_client_ip,
+        serialize_contract,
+        verify_and_sign_contract,
     )
-    proof_payload = f"{provider.id}|{user_id}|{version}|{now.isoformat()}|{ip_addr}"
-    signature_hash = _hashlib.sha256(proof_payload.encode("utf-8")).hexdigest()
-
-    provider.contrat_accepte_at = now
-    provider.contrat_version = version
-    provider.save(update_fields=["contrat_accepte_at", "contrat_version"])
 
     try:
-        AdminAuditLog.objects.create(
-            admin_user=User.objects.filter(id=user_id).first(),
-            action=AdminAuditLog.ActionType.OTHER,
-            target_type="ProviderContrat",
-            target_id=provider.id,
-            target_label=provider.nom,
-            details={
-                "contrat_version": version,
-                "contrat_accepte_at": now.isoformat(),
-                "signature_hash": signature_hash,
-                "ip_address": ip_addr,
-            },
-        )
+        body = json.loads((request.body or b"").decode("utf-8") or "{}")
     except Exception:
-        pass
+        body = {}
+
+    contract_type = str(body.get("contract_type") or DigitalContract.ContractType.B2C_ARTISAN).strip().upper()
+    if contract_type not in (DigitalContract.ContractType.B2C_ARTISAN, DigitalContract.ContractType.B2B_TASK_FORCE):
+        contract_type = DigitalContract.ContractType.B2C_ARTISAN
+
+    contract = ensure_contract(contract_type, provider=provider)
+    require_otp = bool(body.get("require_otp") or body.get("otp_code"))
+    has_tactile = bool(body.get("signature_strokes") or body.get("strokes") or body.get("signature_png_b64"))
+
+    res_sign = verify_and_sign_contract(
+        contract,
+        otp_code=str(body.get("otp_code") or ""),
+        signature_strokes=body.get("signature_strokes") or body.get("strokes"),
+        signature_png_b64=str(body.get("signature_png_b64") or ""),
+        signer_name=str(body.get("signer_name") or provider.nom),
+        raw_phone=str(body.get("phone") or ""),
+        ip_address=extract_client_ip(request),
+        request=request,
+        skip_otp_compat=not (require_otp and has_tactile),
+    )
+    if not res_sign.get("ok"):
+        return JsonResponse(res_sign, status=400)
+
+    provider.refresh_from_db()
+    ip_addr = extract_client_ip(request)
+    proof_payload = f"{provider.id}|{user_id}|{version}|{now.isoformat()}|{ip_addr}"
+    signature_hash = res_sign["contract"].get("document_hash") or _hashlib.sha256(proof_payload.encode("utf-8")).hexdigest()
 
     return JsonResponse({
         "ok": True,
-        "contrat_accepte_at": now.isoformat(),
-        "contrat_version": version,
+        "contrat_accepte_at": (provider.contrat_accepte_at or now).isoformat(),
+        "contrat_version": version if contract_type == DigitalContract.ContractType.B2C_ARTISAN else contract.version,
         "contrat_hash": signature_hash,
         "ip_address": ip_addr,
+        "contract": res_sign["contract"],
     })
 
 
@@ -1979,6 +1905,18 @@ def api_prestataire_kyc_submit(request):
     cert_med_doc = (payload.get("certificat_medical_b64") or "").strip()
     ref_nom = (payload.get("reference_contact_nom") or "").strip()[:120]
     ref_tel = (payload.get("reference_contact_tel") or "").strip()[:32]
+    ref2_nom = (payload.get("reference_contact_2_nom") or "").strip()[:120]
+    ref2_tel = (payload.get("reference_contact_2_tel") or "").strip()[:32]
+    rdv_raw = (payload.get("entretien_physique_rdv_at") or "").strip()
+    rdv_lieu = (payload.get("entretien_physique_lieu") or "").strip()[:160]
+    rdv_dt = None
+    if rdv_raw:
+        try:
+            rdv_dt = datetime.fromisoformat(rdv_raw.replace("Z", "+00:00"))
+            if timezone.is_naive(rdv_dt):
+                rdv_dt = timezone.make_aware(rdv_dt, timezone.get_current_timezone())
+        except ValueError:
+            rdv_dt = None
 
     regime_kyc = (
         getattr(provider.category, "regime_kyc", "STANDARD_TERRAIN")
@@ -2006,11 +1944,19 @@ def api_prestataire_kyc_submit(request):
             ]
         if not ref_nom and not getattr(provider, "reference_contact_nom", ""):
             errors["reference_contact_nom"] = [
-                "Nom d'un contact de reference (ancien employeur / tuteur) requis."
+                "Nom du 1er contact de reference (ancien employeur / tuteur) requis."
             ]
         if not ref_tel and not getattr(provider, "reference_contact_tel", ""):
             errors["reference_contact_tel"] = [
-                "Telephone du contact de reference requis."
+                "Telephone du 1er contact de reference requis."
+            ]
+        if not ref2_nom and not getattr(provider, "reference_contact_2_nom", ""):
+            errors["reference_contact_2_nom"] = [
+                "Nom du 2e contact de reference terrain requis."
+            ]
+        if not ref2_tel and not getattr(provider, "reference_contact_2_tel", ""):
+            errors["reference_contact_2_tel"] = [
+                "Telephone du 2e contact de reference terrain requis."
             ]
         whatsapp_interview_requested = True
 
@@ -2154,6 +2100,14 @@ def api_prestataire_kyc_submit(request):
         provider.reference_contact_nom = ref_nom
     if ref_tel:
         provider.reference_contact_tel = ref_tel
+    if ref2_nom:
+        provider.reference_contact_2_nom = ref2_nom
+    if ref2_tel:
+        provider.reference_contact_2_tel = ref2_tel
+    if rdv_dt is not None:
+        provider.entretien_physique_rdv_at = rdv_dt
+    if rdv_lieu:
+        provider.entretien_physique_lieu = rdv_lieu
     provider.kyc_status = "under_review" if verification.auto_decision == "under_review" else "pending"
     provider.kyc_rejection_reason = ""
     provider.kyc_submitted_at = timezone.now()
@@ -2172,6 +2126,8 @@ def api_prestataire_kyc_submit(request):
         "kyc_status", "kyc_rejection_reason", "kyc_submitted_at", "kyc_cni_expiry",
         "casier_judiciaire_url", "certificat_medical_url",
         "reference_contact_nom", "reference_contact_tel",
+        "reference_contact_2_nom", "reference_contact_2_tel",
+        "entretien_physique_rdv_at", "entretien_physique_lieu",
         "auto_check_score", "auto_check_result", "auto_check_at", "kyc_image_hashes",
     ])
 

@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../../babifix_api_config.dart';
 import '../../babifix_design_system.dart';
 import '../../babifix_money.dart';
+import '../../services/babifix_api.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
 import '../../shared/services/confetti_toast_service.dart';
@@ -106,6 +107,8 @@ class _WalletScreenState extends State<WalletScreen>
   bool _pinActive = false;
   String? _error;
   double _solde = 0;
+  double _disputedHoldFcfa = 0;
+  double _availableWithdrawalFcfa = 0;
   String _walletPhone = '';
   String _walletOperator = '';
   String _walletPhone2 = '';
@@ -117,6 +120,9 @@ class _WalletScreenState extends State<WalletScreen>
   String _cardTier = 'standard';
   String _verifyQrUrl = '';
   bool _kycVerified = false;
+  bool _isTaskForceB2b = false;
+  String _b2bPayoutMode = 'on_demand';
+  bool _savingPayoutMode = false;
   List<Map<String, dynamic>> _transactions = [];
 
   late final AnimationController _fadeCtrl;
@@ -156,6 +162,9 @@ class _WalletScreenState extends State<WalletScreen>
         setState(() {
           _pinActive = pin;
           _solde = (data['solde_fcfa'] as num?)?.toDouble() ?? 0;
+          _disputedHoldFcfa = (data['disputed_hold_fcfa'] as num?)?.toDouble() ?? 0;
+          _availableWithdrawalFcfa =
+              (data['available_withdrawal_fcfa'] as num?)?.toDouble() ?? _solde;
           _walletPhone = data['wallet_phone'] as String? ?? '';
           _walletOperator = data['wallet_operator'] as String? ?? '';
           _walletPhone2 = data['wallet_phone_2'] as String? ?? '';
@@ -167,6 +176,8 @@ class _WalletScreenState extends State<WalletScreen>
           _cardTier = (data['premium_tier'] as String?) ?? 'standard';
           _verifyQrUrl = (data['verify_qr_url'] as String?) ?? '';
           _kycVerified = data['kyc_verified'] == true;
+          _isTaskForceB2b = data['is_task_force_b2b'] == true;
+          _b2bPayoutMode = (data['b2b_payout_mode'] as String?) ?? 'on_demand';
           _transactions = List<Map<String, dynamic>>.from(
             (data['transactions'] as List?) ?? [],
           );
@@ -184,11 +195,33 @@ class _WalletScreenState extends State<WalletScreen>
     }
   }
 
+  Future<void> _switchB2bPayoutMode(String mode) async {
+    if (_savingPayoutMode || _b2bPayoutMode == mode) return;
+    setState(() => _savingPayoutMode = true);
+    try {
+      await TeamApi.setPayoutMode(mode);
+      if (!mounted) return;
+      setState(() {
+        _b2bPayoutMode = mode;
+        _savingPayoutMode = false;
+      });
+      showBabifixToast(
+        context,
+        type: BabifixToastType.success,
+        message: mode == 'weekly_friday'
+            ? 'Virement groupe du vendredi 16h active.'
+            : 'Retrait libre a la demande active.',
+      );
+    } catch (_) {
+      if (mounted) setState(() => _savingPayoutMode = false);
+    }
+  }
+
   void _openWithdrawSheet() {
     showBabifixModalSheet<void>(
       context: context,
       builder: (ctx) => _WithdrawSheet(
-        currentBalance: _solde,
+        currentBalance: _availableWithdrawalFcfa,
         phone1: _walletPhone,
         operator1: _walletOperator,
         phone2: _walletPhone2,
@@ -432,6 +465,40 @@ class _WalletScreenState extends State<WalletScreen>
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
+                                if (_disputedHoldFcfa > 0) ...[
+                                  Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Icon(
+                                          Icons.gavel_rounded,
+                                          size: 16,
+                                          color: Color(0xFFF59E0B),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Litige ouvert : ${formatFcfa(_disputedHoldFcfa)} geles. Disponible au retrait : ${formatFcfa(_availableWithdrawalFcfa)}.',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 Row(
                                   children: [
                                     Expanded(
@@ -440,7 +507,9 @@ class _WalletScreenState extends State<WalletScreen>
                                         label: 'Retirer des fonds',
                                         icon: Icons.arrow_upward_rounded,
                                         variant: BabifixButtonVariant.primary,
-                                        onPressed: _solde >= minW ? _openWithdrawSheet : null,
+                                        onPressed: _availableWithdrawalFcfa >= minW
+                                            ? _openWithdrawSheet
+                                            : null,
                                       ),
                                     ),
                                     const SizedBox(width: 10),
@@ -455,15 +524,67 @@ class _WalletScreenState extends State<WalletScreen>
                                     ),
                                   ],
                                 ),
-                                if (_solde < minW) ...[
+                                if (_isTaskForceB2b) ...[
+                                  const SizedBox(height: 12),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context).brightness == Brightness.dark
+                                          ? BabifixDesign.navyElevated
+                                          : const Color(0xFFF8FAFC),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: Theme.of(context).brightness == Brightness.dark
+                                            ? Colors.white12
+                                            : const Color(0xFFE2E8F0),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Task Force B2B : Mode de decaissement',
+                                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 8,
+                                          children: [
+                                            ChoiceChip(
+                                              label: const Text('Option A : Retrait libre'),
+                                              selected: _b2bPayoutMode == 'on_demand',
+                                              onSelected: _savingPayoutMode
+                                                  ? null
+                                                  : (_) => _switchB2bPayoutMode('on_demand'),
+                                            ),
+                                            ChoiceChip(
+                                              label: const Text('Option B : Virement vendredi 16h'),
+                                              selected: _b2bPayoutMode == 'weekly_friday',
+                                              onSelected: _savingPayoutMode
+                                                  ? null
+                                                  : (_) => _switchB2bPayoutMode('weekly_friday'),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                if (_availableWithdrawalFcfa < minW) ...[
                                   const SizedBox(height: 8),
                                   Row(
                                     children: [
                                       Icon(Icons.info_outline_rounded, size: 14, color: muted),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        'Retrait possible des $minW FCFA disponibles.',
-                                        style: TextStyle(fontSize: 12, color: muted),
+                                      Expanded(
+                                        child: Text(
+                                          _disputedHoldFcfa > 0
+                                              ? 'Solde retirable insuffisant (${formatFcfa(_availableWithdrawalFcfa)}) suite au gel litige.'
+                                              : 'Retrait possible des $minW FCFA disponibles.',
+                                          style: TextStyle(fontSize: 12, color: muted),
+                                        ),
                                       ),
                                     ],
                                   ),

@@ -28,10 +28,19 @@ class _AnimatedCheckCircleState extends State<AnimatedCheckCircle>
   late AnimationController _ctrl;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _ctrl.value = 1.0;
+    } else if (_ctrl.status == AnimationStatus.dismissed) {
+      _ctrl.forward();
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: widget.duration)
-      ..forward();
+    _ctrl = AnimationController(vsync: this, duration: widget.duration);
   }
 
   @override
@@ -44,15 +53,19 @@ class _AnimatedCheckCircleState extends State<AnimatedCheckCircle>
   Widget build(BuildContext context) {
     // SizedBox force la taille : sans contrainte ferme, CustomPaint peut
     // s'étendre à tout l'espace dispo (cercle géant qui déborde du dialogue).
+    final curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+    );
     return SizedBox(
       width: widget.size,
       height: widget.size,
       child: AnimatedBuilder(
-        animation: _ctrl,
+        animation: curved,
         builder: (_, __) => CustomPaint(
           size: Size.square(widget.size),
           painter: _CheckPainter(
-            progress: _ctrl.value,
+            progress: curved.value,
             color: widget.color,
           ),
         ),

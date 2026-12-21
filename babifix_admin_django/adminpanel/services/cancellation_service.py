@@ -71,13 +71,44 @@ def _stage(reservation) -> str:
     return "before_devis"
 
 
-# Penalty pct retenue par la plateforme/presta. Le reste = refund client.
+def _is_late_or_arrived(reservation, now=None) -> tuple[bool, str]:
+    """Determine si l'annulation client intervient >= H-30 avant RDV ou artisan sur place."""
+    from datetime import datetime, timedelta
+    from adminpanel.services.escrow_service import _latest_devis
+
+    now_dt = now or timezone.now()
+    if getattr(reservation, "arrival_qr_verified", False) or getattr(
+        reservation, "arrival_qr_verified_at", None
+    ):
+        return True, "arrived_on_site"
+    if getattr(reservation, "en_route_confirmed_at", None):
+        return True, "arrived_on_site"
+    if getattr(reservation, "intervention_started_at", None) or (
+        reservation.statut in ("INTERVENTION_EN_COURS", "En cours")
+    ):
+        return True, "arrived_on_site"
+
+    devis = _latest_devis(reservation)
+    start_time = getattr(devis, "heure_debut", None) if devis else None
+    target_date = (getattr(devis, "date_proposee", None) if devis else None) or getattr(
+        reservation, "scheduled_date", None
+    )
+    if target_date and start_time:
+        start_dt = datetime.combine(target_date, start_time)
+        if timezone.is_naive(start_dt):
+            start_dt = timezone.make_aware(start_dt, timezone.get_current_timezone())
+        if now_dt >= start_dt - timedelta(minutes=30):
+            return True, "late_h30"
+    return False, ""
+
+
+# Penalty pct retenue par la plateforme/presta pour compatibilite/reference.
 _PENALTY = {
     "CLIENT": {
         "before_devis": 0,
         "after_devis": 0,
-        "after_accept": 10,
-        "after_start": 50,
+        "after_accept": 0,
+        "after_start": 100,
     },
     "PRESTATAIRE": {
         "before_devis": 0,
@@ -116,6 +147,7 @@ class CancellationService:
     @transaction.atomic
     def cancel(reservation, *, by: str, motif: str = "") -> CancellationResult:
         from adminpanel.models import (
+            PlatformConfig,
             PlatformRevenue,
             Provider,
             Reservation,
@@ -153,13 +185,7 @@ class CancellationService:
                 detail="cannot_cancel_after_completion",
             )
 
-        penalty_pct = _PENALTY[by][stage]
-        refund_pct = 100 - penalty_pct
-
         devis = _latest_devis(reservation)
-        net_prestataire = (
-            Decimal(str(devis.net_prestataire or 0)) if devis else Decimal("0")
-        )
         commission = (
             Decimal(str(devis.commission_montant or 0)) if devis else Decimal("0")
         )
@@ -169,16 +195,21 @@ class CancellationService:
         presta_credit = Decimal("0")
         platform_rev = Decimal("0")
         commission_refunded = False
+        penalty_pct = 0
 
         is_cash = reservation.payment_type == Reservation.PaymentType.ESPECES
+        is_late = False
+        late_reason = ""
+        if by == "CLIENT":
+            is_late, late_reason = _is_late_or_arrived(reservation)
+            if is_late:
+                stage = late_reason
 
         if montant_verse > 0:
-            if is_cash:
-                # Seule la commission est en escrow plateforme.
-                # Refund total uniquement si by=PRESTATAIRE ou (by=CLIENT & refund=100%)
-                if refund_pct >= 100 or by != "CLIENT":
-                    # Reverser la commission au client + marquer PR refunded
-                    refund_owed = commission
+            if by != "CLIENT" or not is_late:
+                # Annulation client < H-30 (ou annulation artisan/admin) : remboursement integral
+                refund_owed = montant_verse
+                if is_cash:
                     pr_qs = PlatformRevenue.objects.filter(
                         reference=reservation.reference,
                         refunded_at__isnull=True,
@@ -186,38 +217,19 @@ class CancellationService:
                     for pr in pr_qs:
                         pr.refunded_at = timezone.now()
                         pr.description = (
-                            f"{pr.description} | REMBOURSÉ {by} {stage}"
+                            f"{pr.description} | REMBOURSE {by} {stage}"
                         )[:5000]
                         pr.save(update_fields=["refunded_at", "description"])
                         commission_refunded = True
-                else:
-                    # La plateforme conserve sa commission encaissée à l'acompte.
-                    # Le presta n'est pas crédité (pas de wallet activé en cash).
-                    platform_rev = commission  # informatif, déjà comptabilisé
             else:
-                # Mobile : montant_verse = total_ttc.
-                if refund_pct >= 100:
-                    refund_owed = montant_verse
-                elif refund_pct <= 0:
-                    # Pas de refund client : tout va à la plateforme + presta
-                    refund_owed = Decimal("0")
-                    presta_credit = (montant_verse * Decimal("50")) / Decimal("100")
-                    platform_rev = montant_verse - presta_credit
-                else:
-                    refund_owed = (montant_verse * Decimal(refund_pct)) / Decimal("100")
-                    retenu = montant_verse - refund_owed
-                    # Le retenu est partagé : la part presta = net% du retenu,
-                    # la part plateforme = commission% du retenu.
-                    if (commission + net_prestataire) > 0:
-                        presta_credit = (
-                            retenu * net_prestataire / (commission + net_prestataire)
-                        )
-                        platform_rev = retenu - presta_credit
-                    else:
-                        # fallback : tout en plateforme
-                        platform_rev = retenu
+                # Annulation client >= H-30 ou artisan deja arrive : frais forfaitaires de deplacement
+                cfg = PlatformConfig.get_solo()
+                forfait = Decimal(str(getattr(cfg, "annulation_tardive_indemnite_fcfa", 3000) or 3000))
+                presta_credit = min(montant_verse, forfait).quantize(Decimal("1"))
+                refund_owed = max(Decimal("0"), montant_verse - presta_credit).quantize(Decimal("1"))
+                if montant_verse > 0:
+                    penalty_pct = int(round((float(presta_credit) / float(montant_verse)) * 100))
 
-                # Crédite réellement le wallet presta si applicable
                 if presta_credit > 0:
                     provider = (
                         reservation.assigned_provider
@@ -231,28 +243,18 @@ class CancellationService:
                         )
                         prov.solde_fcfa = (
                             prov.solde_fcfa or Decimal("0")
-                        ) + presta_credit.quantize(Decimal("1"))
+                        ) + presta_credit
                         prov.save(update_fields=["solde_fcfa"])
                         WalletTransaction.objects.create(
                             provider=prov,
                             tx_type="credit",
-                            amount_fcfa=presta_credit.quantize(Decimal("1")),
+                            amount_fcfa=presta_credit,
                             reference=reservation.reference,
                             description=(
-                                f"Annulation {by} {stage} — compensation prestataire"
+                                f"Indemnite deplacement annulation tardive {stage}"
                             ),
                             status="success",
                         )
-                if platform_rev > 0:
-                    PlatformRevenue.objects.create(
-                        amount_fcfa=platform_rev.quantize(Decimal("1")),
-                        source=PlatformRevenue.Source.COMMISSION,
-                        reference=reservation.reference,
-                        description=(
-                            f"Pénalité annulation {by} {stage} — "
-                            f"{penalty_pct}% retenus sur {montant_verse} FCFA"
-                        ),
-                    )
 
         # Persiste l'état d'annulation
         reservation.statut = Reservation.Status.CANCELLED

@@ -319,24 +319,31 @@
 
     var fList = FEATS[mode] || [];
     if (featsGrid && fList.length) {
-      featsGrid.innerHTML = '';
-      fList.forEach(function (f) {
-        var box = document.createElement('div');
-        box.className = 'dl-feat';
-        var ic = document.createElement('div');
-        ic.className = 'dl-feat-ic';
-        ic.innerHTML = f.icon || '';
-        var tx = document.createElement('div');
-        var h = document.createElement('h4');
-        h.textContent = f.title || '';
-        var p = document.createElement('p');
-        p.textContent = f.desc || '';
-        tx.appendChild(h);
-        tx.appendChild(p);
-        box.appendChild(ic);
-        box.appendChild(tx);
-        featsGrid.appendChild(box);
-      });
+      var renderFeats = function () {
+        featsGrid.innerHTML = '';
+        fList.forEach(function (f) {
+          var box = document.createElement('div');
+          box.className = 'dl-feat';
+          var ic = document.createElement('div');
+          ic.className = 'dl-feat-ic';
+          ic.innerHTML = f.icon || '';
+          var tx = document.createElement('div');
+          var h = document.createElement('h4');
+          h.textContent = f.title || '';
+          var p = document.createElement('p');
+          p.textContent = f.desc || '';
+          tx.appendChild(h);
+          tx.appendChild(p);
+          box.appendChild(ic);
+          box.appendChild(tx);
+          featsGrid.appendChild(box);
+        });
+      };
+      if (window.BabifixMotionUI) {
+        window.BabifixMotionUI.morphSwap(featsGrid, renderFeats);
+      } else {
+        renderFeats();
+      }
     }
 
     if (storeRow) {
@@ -389,14 +396,20 @@
   if (form) {
     form.addEventListener('submit', function (e) {
       e.preventDefault();
+      var ui = window.BabifixMotionUI;
       var email = (emailEl.value || '').trim();
       if (!email || email.indexOf('@') === -1) {
         msgEl.textContent = 'Veuillez saisir une adresse email valide.';
         msgEl.className = 'dl-alert-msg err';
+        if (ui) ui.setButtonState(sendBtn, 'error', 'Email invalide');
         return;
       }
-      sendBtn.disabled = true;
-      sendBtn.textContent = 'Envoi...';
+      if (ui) {
+        ui.setButtonState(sendBtn, 'loading', 'Inscription...');
+      } else {
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Envoi...';
+      }
       fetch('/api/newsletter/subscribe/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -409,21 +422,39 @@
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
       .then(function (res) {
         if (res.ok && res.j.ok) {
-          msgEl.textContent = res.j.message || 'Inscription confirmée !';
+          var okMsg = res.j.message || 'Inscription confirmée !';
+          msgEl.textContent = okMsg;
           msgEl.className = 'dl-alert-msg ok';
           emailEl.value = '';
+          if (ui) {
+            ui.setButtonState(sendBtn, 'success', 'Alerte activée');
+            ui.showToast('BABIFIX Alerte', okMsg, 'success');
+          } else {
+            sendBtn.disabled = false;
+            sendBtn.textContent = 'M\'alerter au lancement';
+          }
         } else {
           msgEl.textContent = 'Erreur lors de l\'enregistrement. Réessayez.';
           msgEl.className = 'dl-alert-msg err';
+          if (ui) {
+            ui.setButtonState(sendBtn, 'error', 'Échec');
+            ui.showToast('Erreur inscription', 'Veuillez réessayer dans un instant.', 'error');
+          } else {
+            sendBtn.disabled = false;
+            sendBtn.textContent = 'M\'alerter au lancement';
+          }
         }
       })
       .catch(function () {
         msgEl.textContent = 'Connexion impossible pour le moment.';
         msgEl.className = 'dl-alert-msg err';
-      })
-      .finally(function () {
-        sendBtn.disabled = false;
-        sendBtn.textContent = 'M\'alerter au lancement';
+        if (ui) {
+          ui.setButtonState(sendBtn, 'error', 'Hors ligne');
+          ui.showToast('Connexion impossible', 'Vérifiez votre accès internet.', 'error');
+        } else {
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'M\'alerter au lancement';
+        }
       });
     });
   }

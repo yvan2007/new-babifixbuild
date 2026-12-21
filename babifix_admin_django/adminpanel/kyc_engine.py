@@ -1101,11 +1101,14 @@ def can_approve_provider_for_regime(provider, force_without_kyc: bool = False) -
         casier_date = getattr(provider, "casier_date_emission", None)
         if casier_date and casier_date < (date.today() - timedelta(days=92)):
             return False, "Metier sensible : le casier judiciaire date de plus de 3 mois."
-        refs_ok = bool((getattr(provider, "reference_contact_nom", "") or "").strip()) and bool(
-            (getattr(provider, "reference_contact_tel", "") or "").strip()
+        refs_ok = (
+            bool((getattr(provider, "reference_contact_nom", "") or "").strip())
+            and bool((getattr(provider, "reference_contact_tel", "") or "").strip())
+            and bool((getattr(provider, "reference_contact_2_nom", "") or "").strip())
+            and bool((getattr(provider, "reference_contact_2_tel", "") or "").strip())
         )
         if not refs_ok:
-            return False, "Metier sensible : verification de references terrain (nom + telephone) requise."
+            return False, "Metier sensible : 2 contacts de references terrain (nom + telephone) requis."
         interview_ok = bool(
             getattr(provider, "entretien_physique_valide", False)
             or getattr(provider, "supervisor_verified_at", None) is not None

@@ -79,7 +79,7 @@
     <div class="table-wrap">
       <table class="data-table">
         <thead>
-          <tr><th>Raison sociale</th><th>Formule</th><th>Sites</th><th>Comm.</th><th>SLA</th><th>NCC / RCCM</th><th>Statut</th><th>Action</th></tr>
+          <tr><th>Raison sociale</th><th>Formule</th><th>Sites</th><th>Comm.</th><th>SLA</th><th>Pack Prépayé</th><th>NCC / RCCM</th><th>Statut</th><th>Action</th></tr>
         </thead>
         <tbody>
           {% for acc in pro_accounts %}
@@ -89,6 +89,10 @@
             <td class="tabular-nums">{{ acc.sites.count }} site(s)</td>
             <td class="tabular-nums">{{ acc.commission_rate }}%</td>
             <td class="tabular-nums">{{ acc.sla_heures }}h</td>
+            <td class="tabular-nums">
+              <strong>{{ acc.solde_prepaye_fcfa|floatformat:0 }} F</strong>
+              {% if acc.threshold_80_alert_sent_at %}<br><span class="bx-pill bx-pill--warn">Alerte &ge; 80%</span>{% endif %}
+            </td>
             <td><small>{{ acc.compte_contribuable|default:"N/A" }} / {{ acc.rccm|default:"N/A" }}</small></td>
             <td>{% if acc.actif %}<span class="bx-pill bx-pill--ok">Actif</span>{% else %}<span class="bx-pill bx-pill--danger">Suspendu</span>{% endif %}</td>
             <td class="td-actions">
@@ -101,7 +105,7 @@
             </td>
           </tr>
           {% empty %}
-          <tr><td colspan="8" class="empty-state">Aucun compte B2B BABIFIX Pro inscrit.</td></tr>
+          <tr><td colspan="9" class="empty-state">Aucun compte B2B BABIFIX Pro inscrit.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -175,6 +179,153 @@
           </tr>
           {% empty %}
           <tr><td colspan="6" class="empty-state">Aucun avis client enregistré.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+
+  <!-- 4. Equipes & Apprentis / Contrats Numeriques (Lot 1 V1 & B2B) --------->
+  <article class="card card-elevate" style="margin-top:18px;margin-bottom:18px;">
+    <h3 style="margin-top:0;">Validation Equipes &amp; Apprentis par palier</h3>
+    <p class="section-help">Standard : max 1 apprenti (patron obligatoire) · Silver : max 3 · Gold : max 5 + delegation senior autonome. Zero inconnu sur chantier.</p>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Assistant</th><th>Chef d'equipe</th><th>Habilitation</th><th>Statut</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for a in pending_assistants %}
+          <tr>
+            <td><strong>{{ a.full_name }}</strong></td>
+            <td>{{ a.provider.nom }}</td>
+            <td>{{ a.get_role_display }}</td>
+            <td>
+              {% if a.status == 'APPROVED' %}<span class="bx-pill bx-pill--ok">Approuve</span>
+              {% elif a.status == 'REJECTED' %}<span class="bx-pill bx-pill--danger">Rejete</span>
+              {% else %}<span class="bx-pill bx-pill--warn">En attente</span>{% endif %}
+            </td>
+            <td class="td-actions">
+              {% if a.status == 'PENDING' %}
+              <form method="post" class="inline-form" style="display:inline-flex;gap:6px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="assistant_approve">
+                <input type="hidden" name="pk" value="{{ a.id }}">
+                <button type="submit" class="table-btn table-btn--approve">Approuver</button>
+              </form>
+              <form method="post" class="inline-form" style="display:inline-flex;gap:6px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="assistant_reject">
+                <input type="hidden" name="pk" value="{{ a.id }}">
+                <button type="submit" class="table-btn danger">Rejeter</button>
+              </form>
+              {% else %}<span class="muted">-</span>{% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5" class="empty-state">Aucun apprenti ou assistant declare pour le moment.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+
+  <article class="card card-elevate">
+    <h3 style="margin-top:0;">Contrats Numeriques &amp; Preuves PDF (OTP SMS + Tactile)</h3>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Reference</th><th>Type</th><th>Signataire</th><th>Version</th><th>Statut</th><th>PDF</th></tr></thead>
+        <tbody>
+          {% for ctr in digital_contracts %}
+          <tr>
+            <td><code>{{ ctr.reference }}</code></td>
+            <td>{{ ctr.get_contract_type_display }}</td>
+            <td>{{ ctr.signer_name|default:"En attente" }}</td>
+            <td>v{{ ctr.version }}</td>
+            <td>
+              {% if ctr.status == 'SIGNED' %}<span class="bx-pill bx-pill--ok">Signe</span>
+              {% elif ctr.status == 'PENDING' %}<span class="bx-pill bx-pill--warn">En attente</span>
+              {% else %}<span class="bx-pill bx-pill--neutral">{{ ctr.status }}</span>{% endif %}
+            </td>
+            <td>
+              {% if ctr.pdf_relative_path %}
+              <a href="/api/contracts/{{ ctr.id }}/pdf/" target="_blank" class="table-btn">PDF verrouille</a>
+              {% else %}<span class="muted">-</span>{% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="6" class="empty-state">Aucun contrat numerique genere.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+
+  <!-- 5. Securite SOS Panic, LeakageDetector & Gardiens Affilies (Lot 2B) -->
+  <article class="card card-elevate" style="margin-top:18px;">
+    <h3 style="margin-top:0;">Alertes SOS Terrain &amp; Detecteur Anti-Contournement</h3>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Mission</th><th>Declencheur</th><th>Role</th><th>SMS urgence</th><th>Statut</th><th>Action</th></tr></thead>
+        <tbody>
+          {% for sos in lot2b_sos_alerts %}
+          <tr>
+            <td><code>{{ sos.reservation.reference }}</code></td>
+            <td>{{ sos.triggered_by_user.username }}</td>
+            <td>{{ sos.triggered_by_role }}</td>
+            <td>{{ sos.emergency_sms_sent_to|default:"-" }}</td>
+            <td><span class="bx-pill {% if sos.status == 'OPEN' %}bx-pill--danger{% else %}bx-pill--ok{% endif %}">{{ sos.status }}</span></td>
+            <td>
+              {% if sos.status != 'RESOLVED' %}
+              <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="lot2b_sos_resolve">
+                <input type="hidden" name="sos_id" value="{{ sos.id }}">
+                <button type="submit" class="table-btn table-btn--approve">Cloturer</button>
+              </form>
+              {% else %}-{% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="6" class="empty-state">Aucune alerte SOS active.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if lot2b_leakage_reports %}
+    <h4 style="margin:16px 0 8px;">Artisans signales (LeakageDetector hebdomadaire)</h4>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Artisan</th><th>Score</th><th>Annulations EN_ROUTE</th><th>Evasions chat</th></tr></thead>
+        <tbody>
+          {% for rep in lot2b_leakage_reports %}
+          <tr>
+            <td><strong>{{ rep.provider.nom }}</strong></td>
+            <td class="tabular-nums"><span class="bx-pill bx-pill--danger">{{ rep.risk_score }} / 100</span></td>
+            <td class="tabular-nums">{{ rep.en_route_cancelled_count }}</td>
+            <td class="tabular-nums">{{ rep.regex_evasion_hits }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </article>
+
+  <article class="card card-elevate" style="margin-top:18px;">
+    <h3 style="margin-top:0;">Programme Gardiens, Concierges &amp; Syndics (Wave post-SETTLED)</h3>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Nom</th><th>Residence</th><th>Code court</th><th>Wave</th><th>Prime</th></tr></thead>
+        <tbody>
+          {% for aff in lot2b_affiliates %}
+          <tr>
+            <td><strong>{{ aff.name }}</strong> <small>({{ aff.role_label }})</small></td>
+            <td>{{ aff.residence_name|default:"-" }}</td>
+            <td><code>{{ aff.short_code }}</code></td>
+            <td class="tabular-nums">{{ aff.phone_wave }}</td>
+            <td class="tabular-nums">{{ aff.bonus_fcfa|floatformat:0 }} FCFA</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5" class="empty-state">Aucun gardien ou concierge enregistre.</td></tr>
           {% endfor %}
         </tbody>
       </table>

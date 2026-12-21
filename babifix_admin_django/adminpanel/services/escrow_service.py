@@ -452,6 +452,9 @@ class EscrowService:
 
         reservation.save(update_fields=update_fields)
 
+        # Bon de commande quincaillerie + code de retrait immediat a ESCROW_FUNDED
+        hardware_order = EscrowService.ensure_hardware_pickup_order(reservation, _devis_total)
+
         # Notif temps réel
         try:
             from asgiref.sync import async_to_sync
@@ -468,6 +471,7 @@ class EscrowService:
                             "reference": reservation.reference,
                             "montant_verse": float(reservation.montant_verse),
                             "payment_type": reservation.payment_type,
+                            "pickup_code": hardware_order.pickup_code if hardware_order else "",
                         },
                     },
                 )
@@ -482,6 +486,107 @@ class EscrowService:
                 else "MOBILE_FULL"
             ),
             "montant_verse": float(reservation.montant_verse),
+            "pickup_code": hardware_order.pickup_code if hardware_order else "",
+            "bon_commande_ref": hardware_order.bon_commande_ref if hardware_order else "",
+        }
+
+    # ---------- Bon de commande & Code retrait Quincaillerie ---------------
+    @staticmethod
+    @transaction.atomic
+    def ensure_hardware_pickup_order(reservation, devis=None):
+        """Emet le bon de commande numerique + code retrait unique des ESCROW_FUNDED."""
+        import secrets
+        from adminpanel.models import HardwareDisbursement
+
+        if devis is None:
+            devis = _latest_devis(reservation)
+        if devis is None or not getattr(devis, "hardware_partner_id", None):
+            return None
+        bases = _compute_devis_bases(reservation, devis)
+        if bases["fournitures_mode"] != "QUINCAILLERIE" or bases["quincaillerie_montant"] <= 0:
+            return None
+
+        existing = HardwareDisbursement.objects.filter(
+            reservation=reservation, devis=devis
+        ).first()
+        if existing:
+            if not existing.pickup_code or not existing.bon_commande_ref:
+                existing.bon_commande_ref = existing.bon_commande_ref or f"BC-{reservation.reference}-{devis.pk}"
+                existing.pickup_code = existing.pickup_code or f"BFX-{secrets.token_hex(3).upper()}"
+                existing.save(update_fields=["bon_commande_ref", "pickup_code"])
+            return existing
+
+        lignes_a = []
+        try:
+            for li in devis.lignes.all():
+                cat = getattr(li, "categorie", "") or ""
+                if "fourniture" in cat.lower() or "piece" in cat.lower() or cat == "FOURNITURES":
+                    lignes_a.append({
+                        "designation": li.description,
+                        "quantite": li.quantite,
+                        "prix_unitaire": float(li.prix_unitaire),
+                        "total": float(li.total),
+                    })
+        except Exception:
+            lignes_a = []
+
+        partner = devis.hardware_partner
+        disb = HardwareDisbursement.objects.create(
+            partner=partner,
+            reservation=reservation,
+            devis=devis,
+            amount_fcfa=bases["quincaillerie_montant"],
+            bon_commande_ref=f"BC-{reservation.reference}-{devis.pk}"[:40],
+            pickup_code=f"BFX-{secrets.token_hex(3).upper()}",
+            facture_url=getattr(devis, "fournitures_facture_url", "") or "",
+            statut=HardwareDisbursement.Statut.READY_PICKUP,
+            bon_commande_payload={
+                "partner_nom": getattr(partner, "nom", ""),
+                "partner_commune": getattr(partner, "commune", ""),
+                "partner_adresse": getattr(partner, "adresse", ""),
+                "artisan_nom": reservation.prestataire or "",
+                "items_ligne_a": lignes_a,
+                "montant_fcfa": float(bases["quincaillerie_montant"]),
+            },
+        )
+        return disb
+
+    @staticmethod
+    @transaction.atomic
+    def verify_hardware_pickup(pickup_code: str, partner_id: int | None = None) -> dict:
+        """Valide le retrait materiel en quincaillerie (usage unique) et libere pour virement direct."""
+        from adminpanel.models import HardwareDisbursement
+
+        code = (pickup_code or "").strip().upper()
+        if not code:
+            return {"error": "pickup_code_required"}
+        qs = HardwareDisbursement.objects.select_for_update().filter(pickup_code__iexact=code)
+        if partner_id:
+            qs = qs.filter(partner_id=partner_id)
+        disb = qs.first()
+        if not disb:
+            return {"error": "pickup_code_not_found"}
+        if disb.statut == HardwareDisbursement.Statut.CANCELLED:
+            return {"error": "pickup_cancelled"}
+        if disb.pickup_verified_at:
+            return {
+                "ok": True,
+                "already_picked_up": True,
+                "disbursement_id": disb.pk,
+                "statut": disb.statut,
+                "pickup_verified_at": disb.pickup_verified_at.isoformat(),
+            }
+        disb.pickup_verified_at = timezone.now()
+        if disb.statut == HardwareDisbursement.Statut.READY_PICKUP:
+            disb.statut = HardwareDisbursement.Statut.PENDING
+        disb.save(update_fields=["pickup_verified_at", "statut"])
+        return {
+            "ok": True,
+            "disbursement_id": disb.pk,
+            "bon_commande_ref": disb.bon_commande_ref,
+            "amount_fcfa": float(disb.amount_fcfa),
+            "statut": disb.statut,
+            "pickup_verified_at": disb.pickup_verified_at.isoformat(),
         }
 
     # ---------- Libération à la confirmation client ------------------------
@@ -605,39 +710,51 @@ class EscrowService:
             fourn_a_reverser = fourn_assiette if (fourn_assiette > 0 and bases_rel["fournitures_mode"] != "QUINCAILLERIE" and montant_verse >= fourn_assiette) else Decimal("0")
             total_credit_cash = surplus + fourn_a_reverser
             if total_credit_cash > 0:
-                provider = reservation.assigned_provider
-                if not provider and reservation.prestataire_user_id:
-                    provider = Provider.objects.filter(
-                        user_id=reservation.prestataire_user_id
-                    ).first()
-                if provider:
-                    prov = Provider.objects.select_for_update().get(pk=provider.pk)
-                    prov.solde_fcfa = (
-                        prov.solde_fcfa or Decimal("0")
-                    ) + total_credit_cash.quantize(Decimal("1"))
-                    prov.save(update_fields=["solde_fcfa"])
-                    WalletTransaction.objects.create(
-                        provider=prov,
-                        tx_type="credit",
-                        amount_fcfa=total_credit_cash.quantize(Decimal("1")),
-                        reference=reservation.reference,
-                        description=(
-                            f"Surplus/Fournitures sequestre cash reverse : {reservation.reference}"
-                        ),
-                        status="success",
+                if getattr(reservation, "team_mode", "solo") == "escouade" and reservation.squad_members.exists():
+                    from adminpanel.services.team_squad_service import distribute_squad_earnings
+
+                    squad_payouts = distribute_squad_earnings(
+                        reservation,
+                        total_credit_cash.quantize(Decimal("1")),
+                        commission_due,
+                        tx_description_prefix="Surplus/Fournitures sequestre cash escouade",
                     )
                     result["released_to_provider"] = float(total_credit_cash)
-                    logger.info(
-                        "EscrowService.release_funds: cash %s : surplus %s "
-                        "reversé au presta",
-                        reservation.reference,
-                        surplus,
-                    )
+                    result["squad_payouts"] = squad_payouts
                 else:
-                    logger.warning(
-                        "release_funds cash surplus: provider introuvable pour %s",
-                        reservation.reference,
-                    )
+                    provider = reservation.assigned_provider
+                    if not provider and reservation.prestataire_user_id:
+                        provider = Provider.objects.filter(
+                            user_id=reservation.prestataire_user_id
+                        ).first()
+                    if provider:
+                        prov = Provider.objects.select_for_update().get(pk=provider.pk)
+                        prov.solde_fcfa = (
+                            prov.solde_fcfa or Decimal("0")
+                        ) + total_credit_cash.quantize(Decimal("1"))
+                        prov.save(update_fields=["solde_fcfa"])
+                        WalletTransaction.objects.create(
+                            provider=prov,
+                            tx_type="credit",
+                            amount_fcfa=total_credit_cash.quantize(Decimal("1")),
+                            reference=reservation.reference,
+                            description=(
+                                f"Surplus/Fournitures sequestre cash reverse : {reservation.reference}"
+                            ),
+                            status="success",
+                        )
+                        result["released_to_provider"] = float(total_credit_cash)
+                        logger.info(
+                            "EscrowService.release_funds: cash %s : surplus %s "
+                            "reversé au presta",
+                            reservation.reference,
+                            surplus,
+                        )
+                    else:
+                        logger.warning(
+                            "release_funds cash surplus: provider introuvable pour %s",
+                            reservation.reference,
+                        )
             else:
                 logger.info(
                     "EscrowService.release_funds: cash %s : commission %s "
@@ -659,36 +776,51 @@ class EscrowService:
                     reservation.reference, montant_verse, total_due,
                 )
                 return {"error": "remainder_not_paid", "held": True}
+            is_squad = getattr(reservation, "team_mode", "solo") == "escouade" and reservation.squad_members.exists()
             provider = reservation.assigned_provider
             if not provider and reservation.prestataire_user_id:
                 provider = Provider.objects.filter(
                     user_id=reservation.prestataire_user_id
                 ).first()
+            if not provider and is_squad:
+                first_m = reservation.squad_members.select_related("provider").first()
+                provider = first_m.provider if first_m else None
             if not provider:
                 logger.warning(
                     "release_funds: aucun provider pour %s", reservation.reference
                 )
                 return {"error": "no_provider"}
 
-            prov = Provider.objects.select_for_update().get(pk=provider.pk)
-            prov.solde_fcfa = (prov.solde_fcfa or Decimal("0")) + net
-            prov.save(update_fields=["solde_fcfa"])
-
-            # Taux RÉEL prélevé (reflète le tarif premium du prestataire, ex.
-            # 8 % en GOLD) au lieu d'un « 18 % » figé dans le libellé.
             _gross = (net or Decimal("0")) + (commission or Decimal("0"))
             _pct = int(round((commission / _gross) * 100)) if _gross else 18
-            WalletTransaction.objects.create(
-                provider=prov,
-                tx_type="credit",
-                amount_fcfa=net,
-                reference=reservation.reference,
-                description=(
-                    f"Libération escrow : {reservation.reference} "
-                    f"(net après commission {_pct} %)"
-                ),
-                status="success",
-            )
+
+            if is_squad:
+                from adminpanel.services.team_squad_service import distribute_squad_earnings
+
+                squad_payouts = distribute_squad_earnings(
+                    reservation,
+                    net,
+                    commission,
+                    tx_description_prefix=f"Libération escrow escouade (commission {_pct} %)",
+                )
+                prov = Provider.objects.select_for_update().get(pk=provider.pk)
+                result["squad_payouts"] = squad_payouts
+            else:
+                prov = Provider.objects.select_for_update().get(pk=provider.pk)
+                prov.solde_fcfa = (prov.solde_fcfa or Decimal("0")) + net
+                prov.save(update_fields=["solde_fcfa"])
+
+                WalletTransaction.objects.create(
+                    provider=prov,
+                    tx_type="credit",
+                    amount_fcfa=net,
+                    reference=reservation.reference,
+                    description=(
+                        f"Libération escrow : {reservation.reference} "
+                        f"(net après commission {_pct} %)"
+                    ),
+                    status="success",
+                )
             WalletTransaction.objects.create(
                 provider=prov,
                 tx_type="commission",
@@ -749,15 +881,15 @@ class EscrowService:
         if bases_rel["fournitures_mode"] == "QUINCAILLERIE" and bases_rel["quincaillerie_montant"] > 0 and getattr(devis, "hardware_partner_id", None):
             try:
                 from adminpanel.models import HardwareDisbursement
-                if not HardwareDisbursement.objects.filter(reservation=reservation, devis=devis).exists():
-                    HardwareDisbursement.objects.create(
-                        partner=devis.hardware_partner,
-                        reservation=reservation,
-                        devis=devis,
-                        amount_fcfa=bases_rel["quincaillerie_montant"],
-                        facture_url=getattr(devis, "fournitures_facture_url", "") or "",
-                        statut=HardwareDisbursement.Statut.PENDING,
-                    )
+                disb = HardwareDisbursement.objects.filter(reservation=reservation, devis=devis).first()
+                if disb is None:
+                    disb = EscrowService.ensure_hardware_pickup_order(reservation, devis)
+                if disb and disb.statut == HardwareDisbursement.Statut.READY_PICKUP:
+                    disb.statut = HardwareDisbursement.Statut.PENDING
+                    disb.save(update_fields=["statut"])
+                if disb:
+                    from adminpanel.services.lot2b_monetisation_service import compute_hardware_rebate
+                    compute_hardware_rebate(disb)
             except Exception:
                 logger.warning("HardwareDisbursement creation failed %s", reservation.reference, exc_info=True)
 
@@ -786,6 +918,42 @@ class EscrowService:
         reservation.solde_valide = True
         reservation.cash_flow_status = Reservation.CashFlowStatus.VALIDATED
         reservation.save(update_fields=update_rel_fields)
+
+        # Lot 2B : Prime Gardien (Wave post-SETTLED), Carnet Sante logement & Grand Livre partie double
+        try:
+            from adminpanel.services.lot2b_monetisation_service import AffiliateService
+            from adminpanel.services.lot2b_smart_diaspora_service import PropertyHealthService
+            from adminpanel.services.lot2b_ledger_rbac_service import LedgerService
+
+            AffiliateService.settle_on_mission_done(reservation)
+            PropertyHealthService.record_on_settlement(
+                reservation,
+                equipment_label=reservation.title or "Equipement domicile",
+            )
+            if reservation.payment_type != Reservation.PaymentType.ESPECES and (net + commission) > 0:
+                LedgerService.post_balanced(
+                    group_ref=f"SETTLE-{reservation.reference}",
+                    lines=[
+                        ("ESCROW_ACTIVE", net + commission, 0),
+                        ("PROVIDER_WALLET", 0, net),
+                        ("BABIFIX_REVENUE", 0, commission),
+                    ],
+                    reservation=reservation,
+                    note=f"Liberation sequestre digital {reservation.reference}",
+                )
+            elif reservation.payment_type == Reservation.PaymentType.ESPECES and Decimal(str(result.get("platform_revenue") or 0)) > 0:
+                com_cash = Decimal(str(result["platform_revenue"]))
+                LedgerService.post_balanced(
+                    group_ref=f"SETTLE-CASH-{reservation.reference}",
+                    lines=[
+                        ("ESCROW_ACTIVE", com_cash, 0),
+                        ("BABIFIX_REVENUE", 0, com_cash),
+                    ],
+                    reservation=reservation,
+                    note=f"Encaissement commission cash {reservation.reference}",
+                )
+        except Exception:
+            logger.warning("Lot 2B settlement hook skipped %s", reservation.reference, exc_info=True)
 
         # Progression periode probatoire (5 premieres missions)
         if reservation.assigned_provider_id:
@@ -838,19 +1006,11 @@ class EscrowService:
     # ---------- Résolution d'un litige (décision admin) --------------------
     @staticmethod
     @transaction.atomic
-    def resolve_dispute(reservation, decision: str) -> dict:
-        """Applique la décision d'un litige sur les fonds.
-
-        - RELEASE (Libérer paiement) : on lève le gel et on verse le net au
-          prestataire (release_funds).
-        - REFUND (Rembourser client) : aucun versement au presta ; on inscrit
-          le montant dû au client (`refund_owed_fcfa`, payé ensuite par l'admin)
-          et la réservation passe Annulée.
-        - SPLIT (Partage partiel) : 50 % au prestataire (wallet), 50 % dû au
-          client en remboursement.
-        Lève toujours `dispute_ouverte`. Idempotent via `funds_released_at`.
-        """
+    def resolve_dispute(reservation, decision: str, indemnity_fcfa: Decimal | None = None) -> dict:
+        """Applique la decision d'un litige sur les fonds (RELEASE / REFUND / SPLIT / REINTERVENTION / GUARANTEE_INDEMNITY)."""
         from adminpanel.models import (
+            GuaranteeReserveEntry,
+            Notification,
             Provider,
             Reservation,
             WalletTransaction,
@@ -860,8 +1020,20 @@ class EscrowService:
         is_release = d in ("RELEASE", "LIBERER PAIEMENT", "LIBÉRER PAIEMENT")
         is_refund = d in ("REFUND", "REMBOURSER CLIENT")
         is_split = d in ("SPLIT", "PARTAGE PARTIEL", "PARTAGE")
+        is_reintervention = d in (
+            "REINTERVENTION",
+            "RE-INTERVENTION",
+            "REINTERVENTION GRATUITE",
+            "RE-INTERVENTION GRATUITE (GARANTIE)",
+        )
+        is_guarantee = d in (
+            "GUARANTEE_INDEMNITY",
+            "INDEMNISATION GARANTIE",
+            "INDEMNISATION FONDS DE GARANTIE (< 24H)",
+            "GUARANTEE",
+        )
 
-        if not (is_release or is_refund or is_split):
+        if not (is_release or is_refund or is_split or is_reintervention or is_guarantee):
             return {"error": "decision_inconnue", "decision": decision}
 
         devis = _latest_devis(reservation)
@@ -906,6 +1078,77 @@ class EscrowService:
                 reservation.reference, refund_amount,
             )
             return {"action": "refund", "ok": True, "refund_owed": float(refund_amount)}
+
+        # ── Re-intervention gratuite sous garantie (7-14j) ───────────────────
+        if is_reintervention:
+            now_dt = timezone.now()
+            reservation.dispute_ouverte = False
+            reservation.garantie_active = True
+            reservation.warranty_reintervention_requested_at = now_dt
+            if not reservation.warranty_reintervention_reason:
+                reservation.warranty_reintervention_reason = "Re-intervention gratuite ordonnee sous garantie 7-14j"
+            reservation.statut = Reservation.Status.IN_PROGRESS
+            reservation.save(
+                update_fields=[
+                    "dispute_ouverte",
+                    "garantie_active",
+                    "warranty_reintervention_requested_at",
+                    "warranty_reintervention_reason",
+                    "statut",
+                ]
+            )
+            if reservation.prestataire_user_id:
+                Notification.objects.create(
+                    user_id=reservation.prestataire_user_id,
+                    title=f"Garantie : Re-intervention requise ({reservation.reference})",
+                    body="Re-intervention gratuite ordonnee aux frais de la garantie plateforme sous 24h.",
+                    notif_type=Notification.NotifType.RESERVATION,
+                    reference=reservation.reference,
+                )
+            return {
+                "action": "reintervention",
+                "ok": True,
+                "sla_hours": 24,
+            }
+
+        # ── Indemnisation directe < 24h via Fonds de Garantie ────────────────
+        if is_guarantee:
+            indemnity = (
+                Decimal(str(indemnity_fcfa)).quantize(Decimal("1"))
+                if indemnity_fcfa is not None
+                else (paid if paid > 0 else Decimal(str(reservation.montant or 0)).quantize(Decimal("1")))
+            )
+            if indemnity > 0 and not GuaranteeReserveEntry.objects.filter(
+                reference=reservation.reference,
+                entry_type=GuaranteeReserveEntry.EntryType.DEBIT,
+            ).exists():
+                GuaranteeReserveEntry.objects.create(
+                    entry_type=GuaranteeReserveEntry.EntryType.DEBIT,
+                    amount_fcfa=indemnity,
+                    reservation=reservation,
+                    reference=reservation.reference,
+                    note=f"Indemnisation client < 24h via fonds de garantie ({reservation.reference})",
+                )
+            reservation.dispute_ouverte = False
+            reservation.funds_released_at = reservation.funds_released_at or timezone.now()
+            reservation.refund_owed_fcfa = indemnity
+            reservation.save(
+                update_fields=["dispute_ouverte", "funds_released_at", "refund_owed_fcfa"]
+            )
+            if reservation.client_user_id:
+                Notification.objects.create(
+                    user_id=reservation.client_user_id,
+                    title=f"Indemnisation garantie validee ({reservation.reference})",
+                    body=f"Indemnisation de {int(indemnity)} FCFA ordonnee sous 24h depuis le fonds de garantie.",
+                    notif_type=Notification.NotifType.PAYMENT,
+                    reference=reservation.reference,
+                )
+            return {
+                "action": "guarantee_indemnity",
+                "ok": True,
+                "indemnity_fcfa": float(indemnity),
+                "sla_hours": 24,
+            }
 
         # ── Partage 50/50 ───────────────────────────────────────────────────
         half_net = (net / 2).quantize(Decimal("1"))

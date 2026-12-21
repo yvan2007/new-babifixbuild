@@ -1,5 +1,5 @@
 """
-BABIFIX — Nouveaux modèles v2 (champs supplémentaires + nouveaux modèles)
+BABIFIX : Nouveaux modèles v2 (champs supplémentaires + nouveaux modèles)
 
 Migration à créer :
   python manage.py makemigrations adminpanel --name="v2_features"
@@ -40,8 +40,14 @@ class ClientRating(models.Model):
         blank=True,
         related_name='babifix_client_ratings_received',
     )
-    note = models.PositiveSmallIntegerField()   # 1–5
+    note = models.PositiveSmallIntegerField()   # 1-5
     commentaire = models.TextField(blank=True, default='')
+    tags = models.JSONField(default=list, blank=True)
+    severity = models.CharField(
+        max_length=16,
+        choices=[('normal', 'Normal'), ('bad_faith', 'Mauvaise foi / Abus'), ('grave', 'Signalement grave')],
+        default='normal',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

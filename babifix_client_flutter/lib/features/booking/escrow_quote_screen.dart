@@ -15,6 +15,7 @@ import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/widgets/babifix_payment_error_banner.dart';
 import '../../shared/widgets/payment_method_logo.dart';
 import '../../shared/services/pending_payment_store.dart';
+import 'lot2b_client_widgets.dart';
 
 const _kOperators = [
   _OpDef('ORANGE_MONEY', 'Orange Money', Color(0xFFFF6600)),
@@ -566,6 +567,13 @@ class _EscrowQuoteScreenState extends State<EscrowQuoteScreen>
                   ),
                 ],
                 const SizedBox(height: 14),
+                if (!alreadyPaid) ...[
+                  ClientVoucherApplyCard(
+                    reservationReference: widget.reservationReference,
+                    onApplied: _load,
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (alreadyPaid)
                   Container(
                     padding: const EdgeInsets.all(12),

@@ -31,7 +31,17 @@ class _RateClientScreenState extends State<RateClientScreen>
     with TickerProviderStateMixin {
   int _note = 0;
   final _commentCtrl = TextEditingController();
+  final Set<String> _selectedTags = <String>{};
+  String _severity = 'normal';
   bool _submitting = false;
+
+  static const List<(String, String)> _clientTags = [
+    ('Ponctuel', 'normal'),
+    ('Accueil correct', 'normal'),
+    ('Mauvaise foi', 'bad_faith'),
+    ('Tentative de contournement', 'bad_faith'),
+    ('Comportement abusif', 'grave'),
+  ];
   bool _submitted = false;
   final List<AnimationController> _starCtrl = [];
   final List<Animation<double>> _starScale = [];
@@ -102,6 +112,8 @@ class _RateClientScreenState extends State<RateClientScreen>
         body: jsonEncode({
           'note': _note,
           'commentaire': _commentCtrl.text.trim(),
+          'tags': _selectedTags.toList(),
+          'severity': _severity,
         }),
       );
       if (res.statusCode == 200) {
@@ -251,7 +263,45 @@ class _RateClientScreenState extends State<RateClientScreen>
                       );
                     }),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _clientTags.map((entry) {
+                      final tag = entry.$1;
+                      final sev = entry.$2;
+                      final selected = _selectedTags.contains(tag);
+                      return FilterChip(
+                        label: Text(tag),
+                        selected: selected,
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _selectedTags.add(tag);
+                              if (sev == 'grave') {
+                                _severity = 'grave';
+                              } else if (sev == 'bad_faith' && _severity != 'grave') {
+                                _severity = 'bad_faith';
+                              }
+                            } else {
+                              _selectedTags.remove(tag);
+                              _severity = 'normal';
+                              for (final e in _clientTags) {
+                                if (_selectedTags.contains(e.$1) && e.$2 == 'grave') {
+                                  _severity = 'grave';
+                                  break;
+                                }
+                                if (_selectedTags.contains(e.$1) && e.$2 == 'bad_faith') {
+                                  _severity = 'bad_faith';
+                                }
+                              }
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 18),
                   const Text(
                     'Commentaire (optionnel)',
                     style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),

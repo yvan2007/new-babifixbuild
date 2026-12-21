@@ -256,6 +256,11 @@ class ClientReservation {
     this.arrivalQrVerified = false,
     this.garantieActive = false,
     this.expectedCashFcfa = 0,
+    this.missionStatus = '',
+    this.clotureCountdownEndAt,
+    this.hardwarePickupRef = '',
+    this.hardwarePickupCode = '',
+    this.hardwarePartnerName = '',
   });
 
   final String title;
@@ -328,6 +333,11 @@ class ClientReservation {
   final bool arrivalQrVerified;
   final bool garantieActive;
   final double expectedCashFcfa;
+  final String missionStatus;
+  final DateTime? clotureCountdownEndAt;
+  final String hardwarePickupRef;
+  final String hardwarePickupCode;
+  final String hardwarePartnerName;
 }
 
 class ClientActualiteItem {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../babifix_design_system.dart';
 import '../features/auth/forgot_password_screen.dart';
 // devis_detail_screen.dart conservé en legacy. Le router pointe désormais
 // vers `DevisKanbanScreen` (Phase A + C1/C2) qui inclut le rendu Kanban,
@@ -18,14 +19,21 @@ Widget _fadeSlideTransition(
   Animation<double> secondaryAnimation,
   Widget child,
 ) {
+  if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+    return child;
+  }
+  final curved = CurvedAnimation(parent: animation, curve: BabifixDesign.curveOut);
   return FadeTransition(
-    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+    opacity: curved,
     child: SlideTransition(
       position: Tween<Offset>(
-        begin: const Offset(0, 0.05),
+        begin: const Offset(0, 0.045),
         end: Offset.zero,
-      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-      child: child,
+      ).animate(curved),
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+        child: child,
+      ),
     ),
   );
 }

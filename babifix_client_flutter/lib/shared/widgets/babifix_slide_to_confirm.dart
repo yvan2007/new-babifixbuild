@@ -45,7 +45,19 @@ class _BabifixSlideToConfirmState extends State<BabifixSlideToConfirm>
   late final AnimationController _hintCtrl = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1450),
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      if (_hintCtrl.isAnimating) _hintCtrl.stop();
+      _hintCtrl.value = 0.0;
+    } else if (!_hintCtrl.isAnimating) {
+      _hintCtrl.repeat();
+    }
+  }
 
   @override
   void dispose() {

@@ -8,12 +8,14 @@ import 'package:image_picker/image_picker.dart';
 import '../../babifix_design_system.dart';
 import '../../models/babifix_models.dart';
 import '../../services/babifix_api.dart';
+import '../../services/lot2a_api.dart';
 import '../../shared/services/babifix_user_store.dart';
 import '../premium/premium_screen.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_phase_widgets.dart';
 import '../../shared/widgets/babifix_sheet.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
+import 'lot2a_pro_widgets.dart';
 
 class DevisKanbanEditorScreen extends StatefulWidget {
   final String reservationReference;
@@ -44,6 +46,9 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
   final _diagnosticCtl = TextEditingController();
   final _noteCtl = TextEditingController();
   final _validiteCtl = TextEditingController(text: '7');
+  final _guardrailJustifCtl = TextEditingController();
+  Map<String, dynamic>? _guardrail;
+  bool _hideLineA = false;
   DateTime? _dateProposee;
   TimeOfDay? _heureDebut;
   TimeOfDay? _heureFin;
@@ -65,7 +70,7 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
   bool _attemptedSend = false;
   double _remise = 0;
 
-  bool get _showFournitures => _uiProfile['show_fournitures'] != false;
+  bool get _showFournitures => !_hideLineA && (_uiProfile['show_fournitures'] != false);
   bool get _showDiagPhotos => _uiProfile['show_diag_photos'] != false;
   String get _diagnosticSectionTitle =>
       '${_uiProfile['diagnostic_label'] ?? 'Diagnostic & planification'}';
@@ -205,6 +210,25 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
           });
         }
       }
+      await _refreshPriceGuardrail();
+    } catch (_) {}
+  }
+
+  Future<void> _refreshPriceGuardrail() async {
+    try {
+      final res = await Lot2aProApi.previewPrice(
+        lineA: _fournituresTotal,
+        lineB: _mainOeuvreNet,
+        description: '${widget.reservationTitle} ${_diagnosticCtl.text}',
+        justification: _guardrailJustifCtl.text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _guardrail = res['guardrail'] is Map
+            ? Map<String, dynamic>.from(res['guardrail'] as Map)
+            : null;
+        if (res['hide_line_a'] == true) _hideLineA = true;
+      });
     } catch (_) {}
   }
 
@@ -367,6 +391,7 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
     _diagnosticCtl.dispose();
     _noteCtl.dispose();
     _validiteCtl.dispose();
+    _guardrailJustifCtl.dispose();
     super.dispose();
   }
 
@@ -495,17 +520,6 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: Text(
                     section == null
                         ? 'Catalogue'
@@ -621,15 +635,6 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                        color: Colors.grey.shade300,
-                        borderRadius: BorderRadius.circular(2))),
-              ),
-              const SizedBox(height: 8),
               Text('Aperçu du devis',
                   style: TextStyle(
                       fontSize: 16,
@@ -676,6 +681,12 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
       _snack('Le total doit être supérieur à 0.');
       return;
     }
+    await _refreshPriceGuardrail();
+    if (_guardrail?['exceeds_guardrail'] == true &&
+        _guardrailJustifCtl.text.trim().length < 15) {
+      _snack('Tarif > +60 % : saisissez une justification technique (min. 15 caracteres).');
+      return;
+    }
     setState(() => _sending = true);
     try {
       String? dp;
@@ -694,6 +705,7 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
         notePrestataire: _noteCtl.text.trim(),
         photosPrestataire: _diagPhotos,
         remise: _remise,
+        guardrailJustification: _guardrailJustifCtl.text.trim(),
         lignes: _lignes,
       );
       if (!mounted) return;
@@ -803,6 +815,15 @@ class _DevisKanbanEditorScreenState extends State<DevisKanbanEditorScreen> {
                 _lignesCard(),
                 const SizedBox(height: 14),
                 _devisCoherenceBanner(),
+                const SizedBox(height: 10),
+                ProPriceGuardrailBanner(
+                  lineA: _fournituresTotal,
+                  lineB: _mainOeuvreNet,
+                  commissionRatePct: _commissionRate,
+                  guardrail: _guardrail,
+                  justificationController: _guardrailJustifCtl,
+                ),
+                const SizedBox(height: 10),
                 _escrowNote(),
                 const SizedBox(height: 100),
               ],

@@ -41,6 +41,7 @@ Ce fichier definit la constitution operationnelle, les regles d execution, le pr
    * Design & Ergonomie : application stricte de la charte sobre (impeccable), accessibilite WCAG AA, comprehension immediate par un utilisateur debutant et zero overflow sur tout ecran.
    * Discussion & Arbitrage Executif : reunion proactive du Conseil de Direction (executive-council : CTO, CISO, CPO, COO, CMO, CRO, CFO, CDO, Legal) et synthese decisionnelle directe (decision-onepager).
    * Tests & Non-Regression : execution systematique des tests unitaires, d integration et d analyse statique (`flutter analyze`, tests Django, pytest, lint) avec resolution prealable de tout defaut avant livraison.
+   * Synchronisation Atelier Yvan (Multi-Projets & Non-Destructive) : apres toute evolution majeure ou nouveau module sur TOUT projet, synchroniser automatiquement `Atelier Yvan` via `scripts/sync_atelier_yvan.py --source <projet>` sans jamais reinitialiser les acquis existants (`progress`, `review_schedule`, `xp`), afin que chaque nouveaute apparaisse en statut `Nouveau / A reviser`.
    * Transposabilite Totale : ces reflexe et exigences s appliquent a TOUS les projets (mobile, marketplace, SaaS, API, ecommerce, BTP, IA, logistique).
 
 ## 3. Protocole Memoire Perenne (Obligatoire)

@@ -7,9 +7,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../user_store.dart';
 import 'biometric_login_screen.dart';
-import 'email_verification_screen.dart';
 import 'forgot_password_screen.dart';
 import 'post_signup_onboarding.dart';
+import '../../shared/widgets/phone_otp_screen.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
@@ -37,8 +37,11 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
   final pass2Ctrl = TextEditingController();
   final nameCtrl = TextEditingController();
   final phoneCtrl = TextEditingController();
+  final communeCtrl = TextEditingController();
   String _regPhoneE164 = '';
   String _regCountry = 'CI';
+  String _preVerifiedPhone = '';
+  String _preVerifiedProof = '';
   bool hidden = true;
   bool hidden2 = true;
   bool _loading = false;
@@ -113,6 +116,7 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
     pass2Ctrl.dispose();
     nameCtrl.dispose();
     phoneCtrl.dispose();
+    communeCtrl.dispose();
     _cguTap.dispose();
     _privacyTap.dispose();
     super.dispose();
@@ -135,6 +139,49 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
     widget.onAuthSuccess();
   }
 
+  Future<void> _loginWithPhoneOtp() async {
+    if (_loading) return;
+    final res = await Navigator.of(context).push<PhoneOtpResult>(
+      babifixRoute(
+        (_) => const PhoneOtpScreen(
+          appRole: 'client',
+          mode: 'auto',
+          title: 'Connexion SMS / WhatsApp',
+          subtitle: 'Recevez un code a 6 chiffres pour acceder a votre compte.',
+        ),
+      ),
+    );
+    if (!mounted || res == null) return;
+    if (res.existingAccount &&
+        res.accessToken != null &&
+        res.accessToken!.isNotEmpty) {
+      setState(() => _loading = true);
+      final err = await BabifixUserStore.completePhoneOtpSession(
+        accessToken: res.accessToken!,
+        refreshToken: res.refreshToken,
+        role: res.role ?? 'client',
+        phoneE164: res.phoneE164,
+        name: res.username,
+      );
+      if (!mounted) return;
+      setState(() => _loading = false);
+      if (err != null) {
+        _snack(err);
+        return;
+      }
+      widget.onAuthSuccess();
+      return;
+    }
+    setState(() {
+      _preVerifiedPhone = res.phoneE164;
+      _preVerifiedProof = res.phoneVerificationProof ?? '';
+      _regPhoneE164 = res.phoneE164;
+      phoneCtrl.text = res.phoneE164;
+    });
+    _tab.animateTo(1);
+    _snack('Numero verifie ! Renseignez votre nom et commune pour activer le compte.');
+  }
+
   Future<void> _doRegister() async {
     if (_loading) return;
     if (!(_registerFormKey.currentState?.validate() ?? false)) return;
@@ -143,12 +190,63 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
       _snack('Veuillez accepter les Conditions d\'utilisation et la Politique de confidentialité pour continuer.');
       return;
     }
+    final phoneInput = _regPhoneE164.isNotEmpty
+        ? _regPhoneE164
+        : phoneCtrl.text.trim();
+    if (phoneInput.isEmpty) {
+      _snack('Numero de telephone requis.');
+      return;
+    }
+
+    var verifiedPhone = _preVerifiedPhone;
+    var proof = _preVerifiedProof;
+    if (proof.isEmpty || verifiedPhone.isEmpty) {
+      final otpRes = await Navigator.of(context).push<PhoneOtpResult>(
+        babifixRoute(
+          (_) => PhoneOtpScreen(
+            appRole: 'client',
+            mode: 'auto',
+            initialPhone: phoneInput,
+            title: 'Confirmer votre numero',
+            subtitle: 'Activation immediate par WhatsApp ou SMS (aucun document requis).',
+          ),
+        ),
+      );
+      if (!mounted || otpRes == null) return;
+      if (otpRes.existingAccount &&
+          otpRes.accessToken != null &&
+          otpRes.accessToken!.isNotEmpty) {
+        setState(() => _loading = true);
+        final err = await BabifixUserStore.completePhoneOtpSession(
+          accessToken: otpRes.accessToken!,
+          refreshToken: otpRes.refreshToken,
+          role: otpRes.role ?? 'client',
+          phoneE164: otpRes.phoneE164,
+          name: otpRes.username,
+        );
+        if (!mounted) return;
+        setState(() => _loading = false);
+        if (err != null) {
+          _snack(err);
+          return;
+        }
+        widget.onAuthSuccess();
+        return;
+      }
+      verifiedPhone = otpRes.phoneE164;
+      proof = otpRes.phoneVerificationProof ?? '';
+      _preVerifiedPhone = verifiedPhone;
+      _preVerifiedProof = proof;
+    }
+
     setState(() => _loading = true);
-    final err = await BabifixUserStore.register(
+    final err = await BabifixUserStore.registerByPhone(
+      name: nameCtrl.text.trim(),
+      phoneE164: verifiedPhone,
+      phoneVerificationProof: proof,
+      commune: communeCtrl.text.trim(),
       email: emailCtrl.text.trim(),
       password: passCtrl.text,
-      name: nameCtrl.text.trim(),
-      phone: _regPhoneE164.isNotEmpty ? _regPhoneE164 : phoneCtrl.text.trim(),
       countryCode: _regCountry,
     );
     if (!mounted) return;
@@ -157,29 +255,10 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
       _snack(err);
       return;
     }
-    // Inscription client : redirection vers la vérification OTP par email
-    final registeredEmail = emailCtrl.text.trim();
-    if (registeredEmail.isNotEmpty) {
-      await Navigator.of(context).push(
-        babifixRoute(
-          (_) => EmailVerificationScreen(
-            email: registeredEmail,
-            onContinue: () {
-              Navigator.of(context).pop();
-              showPostSignupOnboardingIfNeeded(
-                context,
-                onDone: widget.onAuthSuccess,
-              );
-            },
-          ),
-        ),
-      );
-    } else {
-      showPostSignupOnboardingIfNeeded(
-        context,
-        onDone: widget.onAuthSuccess,
-      );
-    }
+    showPostSignupOnboardingIfNeeded(
+      context,
+      onDone: widget.onAuthSuccess,
+    );
   }
 
   Future<void> _googleAuth() async {
@@ -514,6 +593,28 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
             loading: _loading,
             onPressed: _doLogin,
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _loading ? null : _loginWithPhoneOtp,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xFFE87722).withValues(alpha: 0.14),
+              side: const BorderSide(color: Color(0xFFE87722)),
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            icon: const Icon(
+              Icons.sms_rounded,
+              color: Color(0xFFE87722),
+              size: 19,
+            ),
+            label: const Text(
+              'Connexion rapide par SMS / WhatsApp',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+            ),
+          ),
         ],
       ),
     );
@@ -572,12 +673,19 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
           ),
           const SizedBox(height: 14),
           _PremiumField(
+            controller: communeCtrl,
+            label: 'Commune ou quartier (ex : Cocody, Marcory)',
+            icon: Icons.location_city_rounded,
+            capWords: true,
+          ),
+          const SizedBox(height: 14),
+          _PremiumField(
             controller: emailCtrl,
-            label: 'Adresse email',
+            label: 'Adresse email (optionnelle)',
             icon: Icons.email_outlined,
             inputType: TextInputType.emailAddress,
             validator: (v) {
-              if (v == null || v.trim().isEmpty) return 'Email requis';
+              if (v == null || v.trim().isEmpty) return null;
               if (!RegExp(r'^[^@]+@[^@]+\.[^@]+').hasMatch(v.trim())) return 'Email invalide';
               return null;
             },
@@ -585,12 +693,12 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
           const SizedBox(height: 14),
           _PremiumField(
             controller: passCtrl,
-            label: 'Mot de passe',
+            label: 'Mot de passe (optionnel avec OTP)',
             icon: Icons.lock_outline_rounded,
             obscure: hidden,
             onToggleObscure: () => setState(() => hidden = !hidden),
             validator: (v) {
-              if (v == null || v.isEmpty) return 'Mot de passe requis';
+              if (v == null || v.isEmpty) return null;
               if (v.length < 8) return 'Au moins 8 caractères';
               return null;
             },
@@ -598,12 +706,13 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
           const SizedBox(height: 14),
           _PremiumField(
             controller: pass2Ctrl,
-            label: 'Confirmer le mot de passe',
+            label: 'Confirmer le mot de passe (si saisi)',
             icon: Icons.lock_outline_rounded,
             obscure: hidden2,
             onToggleObscure: () => setState(() => hidden2 = !hidden2),
             onSubmitted: (_) => _doRegister(),
             validator: (v) {
+              if (passCtrl.text.isEmpty) return null;
               if (v == null || v.isEmpty) return 'Confirmation requise';
               if (v != passCtrl.text) return 'Les mots de passe ne correspondent pas';
               return null;

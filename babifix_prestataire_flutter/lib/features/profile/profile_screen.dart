@@ -19,6 +19,7 @@ import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 import '../availability/availability_screen.dart';
 import 'contrat_screen.dart';
+import 'team_management_screen.dart';
 import '../disputes/presta_disputes_screen.dart';
 import '../kyc/kyc_screen.dart';
 import '../dashboard/floating_nav_bar.dart';
@@ -1192,13 +1193,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           _PrestProfileActionTile(
                             icon: Icons.description_outlined,
                             title: 'Mon Contrat',
-                            subtitle: 'Charte BABIFIX, commission, conditions',
+                            subtitle: 'Charte BABIFIX, OTP SMS, signature tactile & PDF',
                             isLight: isLight,
                             onTap: () => Navigator.push(
                               context,
                               babifixRoute(
                                 (_) => ContratScreen(
                                   onBack: () => Navigator.pop(context),
+                                  paletteMode: widget.paletteMode,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          _PrestProfileActionTile(
+                            icon: Icons.groups_rounded,
+                            title: 'Mon Equipe & Apprentis',
+                            subtitle: 'Apprentis par palier, QR groupe & virement vendredi B2B',
+                            isLight: isLight,
+                            onTap: () => Navigator.push(
+                              context,
+                              babifixRoute(
+                                (_) => TeamManagementScreen(
                                   paletteMode: widget.paletteMode,
                                 ),
                               ),

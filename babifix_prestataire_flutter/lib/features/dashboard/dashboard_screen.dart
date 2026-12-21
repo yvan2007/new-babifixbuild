@@ -9,6 +9,7 @@ import '../../babifix_money.dart';
 import '../../shared/app_palette_mode.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/in_app_notifications.dart';
+import '../../shared/services/haptics_service.dart';
 import 'floating_nav_bar.dart';
 import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
@@ -571,6 +572,7 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
 
   Future<void> _toggleAvailability(bool value) async {
     if (_togglingAvail) return;
+    HapticsService.selection();
     setState(() {
       _isAvailable = value;
       _togglingAvail = true;
@@ -761,28 +763,28 @@ class _PrestataireDashboardScreenState extends State<PrestataireDashboardScreen>
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: BabifixButton(
-                                      label: 'Completer mon KYC',
-                                      icon: Icons.verified_user_rounded,
-                                      height: 40,
-                                      onPressed: () => widget.onNavigate('kyc'),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: BabifixButton(
+                                        label: 'Completer mon KYC',
+                                        icon: Icons.verified_user_rounded,
+                                        height: 46,
+                                        onPressed: () => widget.onNavigate('kyc'),
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: BabifixButton(
-                                      label: 'Mon profil',
-                                      icon: Icons.person_outline_rounded,
-                                      variant: BabifixButtonVariant.outlined,
-                                      height: 40,
-                                      onPressed: () => widget.onNavigate('profile'),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: BabifixButton(
+                                        label: 'Mon profil',
+                                        icon: Icons.person_outline_rounded,
+                                        variant: BabifixButtonVariant.outlined,
+                                        height: 46,
+                                        onPressed: () => widget.onNavigate('profile'),
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                ),
                             ],
                           ),
                         ),

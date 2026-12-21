@@ -91,6 +91,10 @@ class _KYCScreenState extends State<KYCScreen> {
   Uint8List? _certificatMedBytes;
   final _refNomCtrl = TextEditingController();
   final _refTelCtrl = TextEditingController();
+  final _ref2NomCtrl = TextEditingController();
+  final _ref2TelCtrl = TextEditingController();
+  final _entretienRdvCtrl = TextEditingController();
+  final _entretienLieuCtrl = TextEditingController();
   // Palier 2 : CNMCI
   final _cnmciCtrl = TextEditingController();
   Uint8List? _cnmciCardBytes;
@@ -120,6 +124,10 @@ class _KYCScreenState extends State<KYCScreen> {
     _ccCtrl.dispose();
     _refNomCtrl.dispose();
     _refTelCtrl.dispose();
+    _ref2NomCtrl.dispose();
+    _ref2TelCtrl.dispose();
+    _entretienRdvCtrl.dispose();
+    _entretienLieuCtrl.dispose();
     super.dispose();
   }
 
@@ -146,6 +154,14 @@ class _KYCScreenState extends State<KYCScreen> {
           final rTel = '${d['reference_contact_tel'] ?? ''}'.trim();
           if (rNom.isNotEmpty) _refNomCtrl.text = rNom;
           if (rTel.isNotEmpty) _refTelCtrl.text = rTel;
+          final r2Nom = '${d['reference_contact_2_nom'] ?? ''}'.trim();
+          final r2Tel = '${d['reference_contact_2_tel'] ?? ''}'.trim();
+          if (r2Nom.isNotEmpty) _ref2NomCtrl.text = r2Nom;
+          if (r2Tel.isNotEmpty) _ref2TelCtrl.text = r2Tel;
+          final rdvAt = '${d['entretien_physique_rdv_at'] ?? ''}'.trim();
+          final rdvLieu = '${d['entretien_physique_lieu'] ?? ''}'.trim();
+          if (rdvAt.isNotEmpty) _entretienRdvCtrl.text = rdvAt;
+          if (rdvLieu.isNotEmpty) _entretienLieuCtrl.text = rdvLieu;
           if (d['artisan_tier'] != null && d['artisan_tier'].toString().isNotEmpty) {
             _selectedTier = d['artisan_tier'].toString();
           }
@@ -285,6 +301,18 @@ class _KYCScreenState extends State<KYCScreen> {
       }
       if (_refTelCtrl.text.trim().isNotEmpty) {
         payload['reference_contact_tel'] = _refTelCtrl.text.trim();
+      }
+      if (_ref2NomCtrl.text.trim().isNotEmpty) {
+        payload['reference_contact_2_nom'] = _ref2NomCtrl.text.trim();
+      }
+      if (_ref2TelCtrl.text.trim().isNotEmpty) {
+        payload['reference_contact_2_tel'] = _ref2TelCtrl.text.trim();
+      }
+      if (_entretienRdvCtrl.text.trim().isNotEmpty) {
+        payload['entretien_physique_rdv_at'] = _entretienRdvCtrl.text.trim();
+      }
+      if (_entretienLieuCtrl.text.trim().isNotEmpty) {
+        payload['entretien_physique_lieu'] = _entretienLieuCtrl.text.trim();
       }
 
       if (_selectedTier == 'palier_2_maitre') {
@@ -1116,7 +1144,9 @@ class _KYCScreenState extends State<KYCScreen> {
       !_isSensible ||
       (_casierBytes != null &&
           _refNomCtrl.text.trim().length >= 2 &&
-          _refTelCtrl.text.trim().length >= 8);
+          _refTelCtrl.text.trim().length >= 8 &&
+          _ref2NomCtrl.text.trim().length >= 2 &&
+          _ref2TelCtrl.text.trim().length >= 8);
 
   // Étape 3 : Spécifique au Palier + contrôle régime métier sensible
   Widget _buildStep3SupervisionAndDocs() {
@@ -1178,7 +1208,7 @@ class _KYCScreenState extends State<KYCScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Casier judiciaire + 1 contact de reference + entretien visio obligatoires. Donne le badge "Casier verifie" aux familles.',
+                      'Casier judiciaire + 2 contacts de reference terrain + entretien physique/visio obligatoires. Donne le badge "Casier verifie" aux familles.',
                       style: TextStyle(fontSize: 11.5, color: _muted, height: 1.35),
                     ),
                   ],
@@ -1215,10 +1245,62 @@ class _KYCScreenState extends State<KYCScreen> {
           ),
           const SizedBox(height: 12),
           _PremiumField(
-            label: 'Telephone du contact de reference *',
+            label: 'Telephone du 1er contact de reference *',
             controller: _refTelCtrl,
             hint: 'Ex : +225 07 XX XX XX XX',
             icon: Icons.phone_in_talk_rounded,
+            isLight: _isLight,
+            card: _card,
+            text: _text,
+            muted: _muted,
+            border: _border,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          _PremiumField(
+            label: '2eme personne de reference terrain *',
+            controller: _ref2NomCtrl,
+            hint: 'Ex : M. Bamba Seydou',
+            icon: Icons.person_search_rounded,
+            isLight: _isLight,
+            card: _card,
+            text: _text,
+            muted: _muted,
+            border: _border,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          _PremiumField(
+            label: 'Telephone du 2eme contact de reference *',
+            controller: _ref2TelCtrl,
+            hint: 'Ex : +225 05 XX XX XX XX',
+            icon: Icons.phone_in_talk_rounded,
+            isLight: _isLight,
+            card: _card,
+            text: _text,
+            muted: _muted,
+            border: _border,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          _PremiumField(
+            label: 'Souhait RDV entretien physique (date/heure)',
+            controller: _entretienRdvCtrl,
+            hint: 'Ex : 2026-12-15 10:00',
+            icon: Icons.event_available_rounded,
+            isLight: _isLight,
+            card: _card,
+            text: _text,
+            muted: _muted,
+            border: _border,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          _PremiumField(
+            label: 'Lieu ou commune pour entretien physique',
+            controller: _entretienLieuCtrl,
+            hint: 'Ex : Siege BABIFIX Cocody Riviera',
+            icon: Icons.location_on_outlined,
             isLight: _isLight,
             card: _card,
             text: _text,
@@ -1674,7 +1756,13 @@ class _KYCScreenState extends State<KYCScreen> {
               if (_isSensible) ...[
                 _infoRow('Regime metier', 'Sensible · Casier + visio obligatoires',
                     highlightColor: const Color(0xFF14B8A6)),
-                _infoRow('Contact de reference', '${_refNomCtrl.text.trim()} (${_refTelCtrl.text.trim()})'),
+                _infoRow('Contact de reference 1', '${_refNomCtrl.text.trim()} (${_refTelCtrl.text.trim()})'),
+                _infoRow('Contact de reference 2', '${_ref2NomCtrl.text.trim()} (${_ref2TelCtrl.text.trim()})'),
+                if (_entretienRdvCtrl.text.trim().isNotEmpty)
+                  _infoRow(
+                    'Entretien physique souhaite',
+                    '${_entretienRdvCtrl.text.trim()} ${_entretienLieuCtrl.text.trim()}'.trim(),
+                  ),
                 _infoRow('Casier judiciaire', _casierBytes != null ? 'Joint au dossier' : 'Manquant'),
                 if (_certificatMedBytes != null)
                   _infoRow('Certificat medical', 'Joint au dossier'),

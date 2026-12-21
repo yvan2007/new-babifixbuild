@@ -287,6 +287,7 @@ class _BabifixPrestataireAppState extends State<BabifixPrestataireApp> {
       navigatorKey: zegoNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'BABIFIX PRO',
+      scrollBehavior: const BabifixScrollBehavior(),
       theme: _themeForMode(paletteMode),
       home: AppLockGate(
         child: _PrestataireFlow(
@@ -860,7 +861,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
     Future<void> ensureMinSplash() async {
       if (current != 'bootstrap') return;
       final elapsed = DateTime.now().difference(bootstrapStarted);
-      const minSplash = Duration(milliseconds: 1100);
+      const minSplash = Duration(milliseconds: 350);
       if (elapsed < minSplash) {
         await Future.delayed(minSplash - elapsed);
       }
@@ -2118,20 +2119,28 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
                 remoteCfg.maintenanceScheduledAt.isNotEmpty &&
                 !_dismissScheduledNotice;
             final showBypassBanner = remoteCfg.maintenance && canBypass;
+            final reduceRoot = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
             final switcher = AnimatedSwitcher(
-              duration: const Duration(milliseconds: 420),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.02),
-                    end: Offset.zero,
-                  ).animate(anim),
-                  child: child,
-                ),
-              ),
+              duration: reduceRoot
+                  ? Duration.zero
+                  : BabifixDesign.durationFast,
+              switchInCurve: BabifixDesign.curveOut,
+              switchOutCurve: BabifixDesign.curveOut,
+              transitionBuilder: (child, anim) => reduceRoot
+                  ? child
+                  : FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.97, end: 1.0).animate(anim),
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.02),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      ),
+                    ),
               child: child,
             );
             if (!showPreBanner && !showBypassBanner) {

@@ -101,6 +101,7 @@ class DevisApi {
     List<String> photosPrestataire = const [],
     double remise = 0,
     bool draft = false,
+    String guardrailJustification = '',
     required List<LigneDevis> lignes,
   }) async {
     final r = await BabifixUserStore.authPost(
@@ -116,6 +117,8 @@ class DevisApi {
           'photos_prestataire': photosPrestataire,
         if (remise > 0) 'remise': remise,
         if (draft) 'draft': true,
+        if (guardrailJustification.trim().isNotEmpty)
+          'guardrail_justification': guardrailJustification.trim(),
         'lignes': lignes.map((l) => l.toJson()).toList(),
       }),
     );
@@ -342,6 +345,8 @@ class ReservationApi {
     String? preuveVideoUrl,
     int? dureeSec,
     List<String>? photosApres,
+    bool oldPartShownInVideo = false,
+    String? oldPartProofUrl,
   }) async {
     final payload = <String, dynamic>{};
     if (preuveVideoUrl != null && preuveVideoUrl.isNotEmpty) {
@@ -352,6 +357,12 @@ class ReservationApi {
     }
     if (photosApres != null && photosApres.isNotEmpty) {
       payload['photos_apres'] = photosApres;
+    }
+    if (oldPartShownInVideo) {
+      payload['old_part_shown_in_video'] = true;
+    }
+    if (oldPartProofUrl != null && oldPartProofUrl.isNotEmpty) {
+      payload['old_part_proof_url'] = oldPartProofUrl;
     }
     final r = await BabifixUserStore.authPost(
       '/api/prestataire/requests/$reference/terminer',
@@ -389,6 +400,165 @@ class ReservationApi {
         'type': type,
         if (type == 'avant') 'photos_avant': photos,
         if (type == 'apres') 'photos_apres': photos,
+      }),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  /// Acquitte la reception d'un dispatch push (< 2 min) pour eviter le fallback SMS/WhatsApp.
+  static Future<Map<String, dynamic>> ackDispatch(String reference) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/requests/$reference/ack/',
+      body: jsonEncode({}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  /// Synchronise les preuves capturees hors-ligne (QR arrivee + video 10s cloture + especes exactes).
+  static Future<Map<String, dynamic>> offlineSync(
+    String reference, {
+    String? arrivalQrCode,
+    String? arrivalRecordedAt,
+    String? closingVideoUrl,
+    int? dureeSec,
+    String? closingRecordedAt,
+    int? cashConfirmAmountFcfa,
+    String? cashConfirmRecordedAt,
+  }) async {
+    final payload = <String, dynamic>{
+      if (arrivalQrCode != null && arrivalQrCode.trim().isNotEmpty)
+        'arrival_qr_code': arrivalQrCode.trim(),
+      if (arrivalRecordedAt != null && arrivalRecordedAt.isNotEmpty)
+        'arrival_recorded_at': arrivalRecordedAt,
+      if (closingVideoUrl != null && closingVideoUrl.trim().isNotEmpty)
+        'closing_video_url': closingVideoUrl.trim(),
+      if (dureeSec != null && dureeSec > 0) 'duree_sec': dureeSec,
+      if (closingRecordedAt != null && closingRecordedAt.isNotEmpty)
+        'closing_recorded_at': closingRecordedAt,
+      if (cashConfirmAmountFcfa != null && cashConfirmAmountFcfa > 0)
+        'cash_confirm_amount_fcfa': cashConfirmAmountFcfa,
+      if (cashConfirmRecordedAt != null && cashConfirmRecordedAt.isNotEmpty)
+        'cash_confirm_recorded_at': cashConfirmRecordedAt,
+    };
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/requests/$reference/offline-sync/',
+      body: jsonEncode(payload),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> setMissionTeam(
+    String reference,
+    List<int> assistantIds,
+  ) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/requests/$reference/team/',
+      body: jsonEncode({'assistant_ids': assistantIds}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+}
+
+class HardwareApi {
+  static Future<Map<String, dynamic>> verifyPickup({
+    required String pickupCode,
+    int? partnerId,
+  }) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/hardware/verify-pickup/',
+      body: jsonEncode({
+        'pickup_code': pickupCode.trim(),
+        if (partnerId != null) 'partner_id': partnerId,
+      }),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+}
+
+class TeamApi {
+  static Future<Map<String, dynamic>> listTeam() async {
+    final r = await BabifixUserStore.authGet('/api/prestataire/team/');
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> addAssistant({
+    required String fullName,
+    required String cniNumber,
+    required String photoUrl,
+    String cniRectoUrl = '',
+    String phone = '',
+    String role = 'APPRENTI',
+  }) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/team/',
+      body: jsonEncode({
+        'full_name': fullName.trim(),
+        'cni_number': cniNumber.trim(),
+        'cni_recto_url': cniRectoUrl.trim(),
+        'photo_url': photoUrl.trim(),
+        'phone': phone.trim(),
+        'role': role,
+      }),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> deactivateAssistant(int assistantId) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/team/$assistantId/deactivate/',
+      body: jsonEncode({}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> setPayoutMode(String mode) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/prestataire/wallet/payout-mode/',
+      body: jsonEncode({'mode': mode}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+}
+
+class ContractsApi {
+  static Future<Map<String, dynamic>> listContracts() async {
+    final r = await BabifixUserStore.authGet('/api/contracts/');
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> requestOtp(int contractId, {String phone = ''}) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/contracts/$contractId/request-otp/',
+      body: jsonEncode({if (phone.trim().isNotEmpty) 'phone': phone.trim()}),
+    );
+    _ensureOk(r);
+    return _decode(r);
+  }
+
+  static Future<Map<String, dynamic>> signContract(
+    int contractId, {
+    required String otpCode,
+    required List<List<Map<String, double>>> strokes,
+    String signerName = '',
+    String phone = '',
+  }) async {
+    final r = await BabifixUserStore.authPost(
+      '/api/contracts/$contractId/sign/',
+      body: jsonEncode({
+        'otp_code': otpCode.trim(),
+        'signature_strokes': strokes,
+        if (signerName.trim().isNotEmpty) 'signer_name': signerName.trim(),
+        if (phone.trim().isNotEmpty) 'phone': phone.trim(),
       }),
     );
     _ensureOk(r);

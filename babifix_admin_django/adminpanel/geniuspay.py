@@ -146,6 +146,11 @@ def _apply_payment_phase(reservation, payment) -> str:
             reservation.statut = Reservation.Status.CONFIRMED
             fields.append("statut")
         reservation.save(update_fields=fields)
+        try:
+            from .services.escrow_service import EscrowService
+            EscrowService.ensure_hardware_pickup_order(reservation)
+        except Exception:
+            pass
         return "acompte"
     new_verse = (reservation.montant_verse or Decimal("0")) + paid_now
     if new_verse > total:

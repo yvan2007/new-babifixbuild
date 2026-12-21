@@ -110,6 +110,8 @@ class ProviderSubscription:
     badge: str
     visibility_multiplier: float
     devis_quota: Optional[int] = None
+    in_grace_period: bool = False
+    grace_until: Optional[date] = None
 
 
 class ProviderSubscriptionService:
@@ -162,16 +164,21 @@ class ProviderSubscriptionService:
         
         try:
             # Mettre a jour le provider
+            now = timezone.now()
             provider.is_premium = True
             provider.premium_tier = tier.lower()
-            provider.premium_since = timezone.now()
-            provider.premium_until = timezone.now() + timezone.timedelta(days=duration_days)
+            provider.premium_since = now
+            provider.premium_until = now + timezone.timedelta(days=duration_days)
+            provider.premium_grace_until = None
+            provider.premium_j3_reminded_for = None
             provider.is_premium_annual = bool(is_annual)
             update_fields = [
                 "is_premium",
                 "premium_tier",
                 "premium_since",
                 "premium_until",
+                "premium_grace_until",
+                "premium_j3_reminded_for",
                 "is_premium_annual",
             ]
             if is_trial:
@@ -204,19 +211,40 @@ class ProviderSubscriptionService:
             )
     
     @classmethod
+    def _grace_hours(cls) -> int:
+        try:
+            from ..models import PlatformConfig
+            return int(getattr(PlatformConfig.get_solo(), "abonnement_grace_heures", 48) or 48)
+        except Exception:
+            return 48
+
+    @classmethod
     def get_subscription(cls, provider: Provider) -> Optional[ProviderSubscription]:
-        """Recuperer l'abonnement actif."""
+        """Recuperer l'abonnement actif (incluant la periode de grace 48h)."""
         if not provider.is_premium:
             return None
-        
-        # Verifier expiration
-        if provider.premium_until and provider.premium_until < timezone.now():
-            # Expire - desactiver et reinitialiser le palier sur Standard
-            provider.is_premium = False
-            provider.premium_tier = "standard"
-            provider.save(update_fields=["is_premium", "premium_tier"])
-            return None
-        
+
+        now = timezone.now()
+        in_grace = False
+        grace_until = getattr(provider, "premium_grace_until", None)
+
+        if provider.premium_until and provider.premium_until < now:
+            grace_h = cls._grace_hours()
+            effective_grace = grace_until or (provider.premium_until + timezone.timedelta(hours=grace_h))
+            if now < effective_grace:
+                in_grace = True
+                if provider.premium_grace_until != effective_grace:
+                    provider.premium_grace_until = effective_grace
+                    provider.save(update_fields=["premium_grace_until"])
+                grace_until = effective_grace
+            else:
+                # Grace depassee : retour au palier Standard 18 %
+                provider.is_premium = False
+                provider.premium_tier = "standard"
+                provider.premium_grace_until = None
+                provider.save(update_fields=["is_premium", "premium_tier", "premium_grace_until"])
+                return None
+
         tier = provider.premium_tier or ""
         _, prem_tiers = _get_live_tiers()
         if tier not in prem_tiers:
@@ -231,27 +259,99 @@ class ProviderSubscriptionService:
             badge=config["badge"],
             visibility_multiplier=config["visibility_boost"],
             devis_quota=config.get("devis_quota"),
+            in_grace_period=in_grace,
+            grace_until=grace_until,
         )
-    
+
     @classmethod
     def check_and_update_expired(cls) -> int:
-        """Desactiver les abonnements expires.
-        
-        Returns:
-            Nombre d'abonnements desactives
-        """
+        """Applique la periode de grace 48h puis bascule au palier Standard a expiration definitive."""
         now = timezone.now()
-        expired = Provider.objects.filter(
-            is_premium=True,
-            premium_until__lt=now,
-        )
-        count = expired.count()
-        expired.update(is_premium=False, premium_tier="standard")
-        
+        grace_h = cls._grace_hours()
+        count = 0
+        for prov in Provider.objects.filter(is_premium=True, premium_until__lt=now):
+            effective_grace = prov.premium_grace_until or (
+                prov.premium_until + timezone.timedelta(hours=grace_h)
+            )
+            if now < effective_grace:
+                if prov.premium_grace_until != effective_grace:
+                    prov.premium_grace_until = effective_grace
+                    prov.save(update_fields=["premium_grace_until"])
+                    # Notifier le debut de la periode de grace 48h
+                    try:
+                        if prov.user_id:
+                            from ..push_dispatch import _schedule
+                            _schedule(
+                                [prov.user_id],
+                                "Abonnement Pro expire : grace 48h active",
+                                f"Renouvelez votre abonnement {prov.premium_tier.upper()} sous 48h pour conserver votre commission reduite.",
+                                {"type": "subscription.grace_48h"},
+                            )
+                    except Exception:
+                        pass
+            else:
+                prov.is_premium = False
+                prov.premium_tier = "standard"
+                prov.premium_grace_until = None
+                prov.save(update_fields=["is_premium", "premium_tier", "premium_grace_until"])
+                count += 1
+
         if count:
-            logger.info(f"Deactivated {count} expired premium subscriptions")
-        
+            logger.info("Downgraded %s expired subscriptions to Standard after 48h grace", count)
+
         return count
+
+    @classmethod
+    def send_j3_renewal_reminders(cls) -> int:
+        """Envoie le rappel J-3 (Push + SMS) avant expiration d'un abonnement Pro."""
+        from ..models import Notification
+        from ..push_dispatch import _schedule
+        from .sms_service import send_sms
+
+        now = timezone.now()
+        horizon = now + timezone.timedelta(days=3)
+        qs = Provider.objects.filter(
+            is_premium=True,
+            premium_until__gt=now,
+            premium_until__lte=horizon,
+        ).select_related("user", "user__profile")
+        sent = 0
+        for prov in qs:
+            if prov.premium_j3_reminded_for and prov.premium_j3_reminded_for == prov.premium_until:
+                continue
+            tier_lbl = (prov.premium_tier or "Pro").upper()
+            exp_txt = prov.premium_until.strftime("%d/%m/%Y")
+            msg = (
+                f"Votre abonnement BABIFIX {tier_lbl} expire le {exp_txt} (J-3). "
+                "Renouvelez pour garder vos frais reduits et votre visibilite prioritaire."
+            )
+            if prov.user_id:
+                Notification.objects.create(
+                    user_id=prov.user_id,
+                    title=f"Rappel J-3 : Renouvellement {tier_lbl}",
+                    body=msg,
+                    notif_type=Notification.NotifType.PAYMENT,
+                )
+                _schedule(
+                    [prov.user_id],
+                    f"Renouvellement {tier_lbl} (J-3)",
+                    msg,
+                    {"type": "subscription.j3_reminder", "tier": tier_lbl},
+                )
+            phone = ""
+            if getattr(prov, "user_id", None) and getattr(prov.user, "profile", None):
+                phone = (prov.user.profile.phone_e164 or "").strip()
+            if not phone:
+                phone = (getattr(prov, "wallet_phone", "") or "").strip()
+            if phone:
+                try:
+                    send_sms(phone, f"BABIFIX : {msg}")
+                except Exception as exc:
+                    logger.warning("J-3 SMS reminder error provider=%s: %s", prov.pk, exc)
+            prov.premium_j3_reminded_for = prov.premium_until
+            prov.save(update_fields=["premium_j3_reminded_for"])
+            sent += 1
+        return sent
     
     # ------------------------------------------------------------------
     # Commission : barème dégressif par volume + réduction premium

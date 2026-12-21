@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
 import '../../babifix_api_config.dart';
+import '../../babifix_design_system.dart';
 import '../../shared/widgets/smart_address_picker.dart';
 import '../../user_store.dart';
 import '../../shared/widgets/babifix_page_route.dart';
@@ -94,8 +95,8 @@ class _EditProfileScreenState extends State<EditProfileScreen>
     addressCtrl.addListener(_onFieldChange);
 
     _anim = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 600));
-    _fadeIn = CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic);
+        vsync: this, duration: const Duration(milliseconds: 240));
+    _fadeIn = CurvedAnimation(parent: _anim, curve: BabifixDesign.curveOut);
     _anim.forward();
 
     // Auto-réparation : après une reconnexion, les valeurs passées peuvent être
@@ -209,17 +210,6 @@ class _EditProfileScreenState extends State<EditProfileScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: p.divider,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(
@@ -669,8 +659,8 @@ class _EditProfileScreenState extends State<EditProfileScreen>
               onTap: () => _showPhotoSheet(p),
               customBorder: const CircleBorder(),
               child: Container(
-                width: 38,
-                height: 38,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const LinearGradient(colors: [_kCyan, _kCyanDark]),

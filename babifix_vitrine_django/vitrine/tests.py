@@ -317,3 +317,32 @@ class VitrineSecurityAndUiTests(TestCase):
             if route == "/devenir-prestataire":
                 self.assertIn("VERSO SÉCURISÉ", html)
                 self.assertIn("KYC CNI VÉRIFIÉ", html)
+
+    def test_vitrine_design_engineering_motion_ux_and_speculation(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn('type="speculationrules"', html)
+        self.assertIn("vitrine-shell.css?v=20261219a", html)
+        self.assertIn("vitrine-shell.js?v=20261219a", html)
+        self.assertIn("home.css?v=20261219a", html)
+
+        shell_css = (Path(settings.BASE_DIR) / "static" / "vitrine" / "vitrine-shell.css").read_text(encoding="utf-8")
+        self.assertIn("interpolate-size: allow-keywords", shell_css)
+        self.assertIn("touch-action: manipulation", shell_css)
+        self.assertIn(".bx-v-toast-hub", shell_css)
+        self.assertNotIn("\u2014", shell_css)
+        self.assertNotIn("\u2013", shell_css)
+
+        shell_js = (Path(settings.BASE_DIR) / "static" / "vitrine" / "vitrine-shell.js").read_text(encoding="utf-8")
+        self.assertIn("window.BabifixMotionUI", shell_js)
+        self.assertIn("bx-rubber-settling", shell_js)
+        self.assertNotIn("\u2014", shell_js)
+
+        r_pm = self.client.get("/proposer-metier/")
+        self.assertEqual(r_pm.status_code, 200)
+        self.assertIn("bx-skeleton", r_pm.content.decode("utf-8"))
+
+        r_dl = self.client.get("/telecharger-app-client")
+        self.assertEqual(r_dl.status_code, 200)
+        self.assertIn("morphSwap", r_dl.content.decode("utf-8"))

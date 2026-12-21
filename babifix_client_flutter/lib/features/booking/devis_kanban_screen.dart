@@ -350,6 +350,7 @@ class _DevisKanbanScreenState extends State<DevisKanbanScreen> {
     final net = d('net_prestataire', sousTotal - commission);
     final reste = d('reste_client', sousTotal - caution);
     final totalClient = d('total_client', sousTotal + frais);
+    final double protectionFee = d('frais_garantie_client_montant', 0);
 
     Widget row(String label, double value,
         {Color? color, bool bold = false, bool big = false, bool neg = false}) {
@@ -407,47 +408,47 @@ class _DevisKanbanScreenState extends State<DevisKanbanScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          row('Sous-total prestation', sousTotal),
+          row('Pieces & Fournitures (0 % frais)', d('total_fournitures', 0),
+              color: BabifixDesign.success),
+          row('Prestation & Main-d\'oeuvre', d('total_main_oeuvre', sousTotal)),
+          if (protectionFee > 0)
+            row('Frais de protection & garantie', protectionFee,
+                color: BabifixDesign.ciBlue),
           if (caution > 0) ...[
-            row('Transport versé au prestataire', caution,
-                color: BabifixDesign.cyan, neg: true),
-            row('Reste à régler (espèces ou mobile)', reste,
+            row('Credit Diagnostic deduit (Diagnostic offert)', caution,
+                color: BabifixDesign.success, neg: true),
+            row('Reste a regler', reste,
                 bold: true, color: BabifixDesign.navy),
           ],
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Divider(height: 1, color: Color(0xFFE2E8F0)),
           ),
-          row('Commission BABIFIX devis ($commissionPct %)', commission,
-              color: BabifixDesign.warning),
-          row('Net reversé au prestataire', net, color: BabifixDesign.success),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Divider(height: 1, color: Color(0xFFE2E8F0)),
-          ),
-          row('TOTAL PRESTATION', sousTotal, bold: true, big: true),
+          row('TOTAL PRESTATION', totalClient, bold: true, big: true),
           if (frais > 0) ...[
             const SizedBox(height: 6),
-            row('Frais de mise en relation (à la visite)', frais,
+            row('Frais de protection & garantie (visite)', frais,
                 color: BabifixDesign.warning),
-            row('Total payé par le client', totalClient,
+            row('Total paye par le client', totalClient,
                 bold: true, color: BabifixDesign.navy),
           ],
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Text(
-              caution > 0
-                  ? 'Le transport (versé par mobile) revient à 100 % au '
-                      'prestataire et est déduit du devis. Les frais de mise en '
-                      'relation reviennent à BABIFIX. Non remboursable, sauf '
-                      'litige (après analyse).'
-                  : 'Vous payez exactement le devis. La commission BABIFIX est '
-                      'prélevée sur la part du prestataire, sans surplus pour vous.',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontStyle: FontStyle.italic,
-                  height: 1.4,
-                  color: Colors.grey.shade600),
+            child: Tooltip(
+              message:
+                  'Paiement bloque sous sequestre + Artisan verifie ONECI + Garantie reprise 14 jours',
+              child: Text(
+                caution > 0
+                    ? 'Votre forfait diagnostic est deduit automatiquement de ce devis. '
+                        'Paiement securise sous sequestre + Artisan verifie ONECI + Garantie reprise 7 a 14 jours.'
+                    : 'Frais de Protection & Garantie : paiement bloque sous sequestre + '
+                        'Artisan verifie ONECI + Garantie reprise 7 a 14 jours. 0 % de frais sur les pieces.',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                    height: 1.4,
+                    color: Colors.grey.shade600),
+              ),
             ),
           ),
         ],

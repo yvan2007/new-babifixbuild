@@ -44,6 +44,8 @@
       <option value="Rembourser client" {% if litige_filters.decision == 'Rembourser client' %}selected{% endif %}>Rembourser client</option>
       <option value="Liberer paiement" {% if litige_filters.decision == 'Liberer paiement' %}selected{% endif %}>Libérer paiement</option>
       <option value="Partage partiel" {% if litige_filters.decision == 'Partage partiel' %}selected{% endif %}>Partage partiel</option>
+      <option value="Reintervention gratuite" {% if litige_filters.decision == 'Reintervention gratuite' %}selected{% endif %}>Réintervention gratuite</option>
+      <option value="Indemnisation garantie" {% if litige_filters.decision == 'Indemnisation garantie' %}selected{% endif %}>Indemnisation garantie (&lt;24h)</option>
     </select>
     <input type="date" name="date_start" value="{{ litige_filters.date_start }}" class="pay-filter-input" title="Du">
     <input type="date" name="date_end" value="{{ litige_filters.date_end }}" class="pay-filter-input" title="Au">

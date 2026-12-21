@@ -1,398 +1,622 @@
 import 'dart:async';
-
-import 'package:firebase_auth/firebase_auth.dart' as fb;
-import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
 
-import '../../babifix_api_config.dart';
-import '../../babifix_design_system.dart';
-import '../../shared/auth_utils.dart';
-import '../error_utils.dart';
-import 'babifix_ring_loader.dart';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
+import '../../babifix_api_config.dart';
+import '../widgets/babifix_snackbar.dart';
+
+/// Resultat retourne par [PhoneOtpScreen] apres verification OTP SMS/WhatsApp.
+class PhoneOtpResult {
+  const PhoneOtpResult({
+    required this.phoneE164,
+    required this.channel,
+    required this.existingAccount,
+    this.phoneVerificationProof,
+    this.accessToken,
+    this.refreshToken,
+    this.role,
+    this.username,
+    this.phoneVerified = true,
+  });
+
+  final String phoneE164;
+  final String channel;
+  final bool existingAccount;
+  final String? phoneVerificationProof;
+  final String? accessToken;
+  final String? refreshToken;
+  final String? role;
+  final String? username;
+  final bool phoneVerified;
+}
+
+/// Verification OTP telephone via SMS ou WhatsApp (/api/auth/send-phone-otp/
+/// & /api/auth/verify-phone-otp/). Aucun Email OTP requis pour les artisans.
 class PhoneOtpScreen extends StatefulWidget {
   const PhoneOtpScreen({
     super.key,
-    required this.onVerified,
-    this.initialPhone,
-    this.authToken,
-    this.apiBase,
+    this.appRole = 'prestataire',
+    this.mode = 'auto',
+    this.initialPhone = '',
+    this.initialChannel = 'whatsapp',
+    this.title = 'Verification par telephone',
+    this.subtitle = 'Recevez votre code a 6 chiffres par WhatsApp ou SMS.',
+    this.allowEditPhone = true,
   });
 
-  final VoidCallback onVerified;
-  final String? initialPhone;
-  final String? authToken;
-  final String? apiBase;
+  final String appRole;
+  final String mode;
+  final String initialPhone;
+  final String initialChannel;
+  final String title;
+  final String subtitle;
+  final bool allowEditPhone;
 
   @override
   State<PhoneOtpScreen> createState() => _PhoneOtpScreenState();
 }
 
 class _PhoneOtpScreenState extends State<PhoneOtpScreen> {
-  final _phoneCtrl = TextEditingController();
-  final _codeCtrl = TextEditingController();
+  static const _kNavy = Color(0xFF0A1628);
+  static const _kCard = Color(0xFF132238);
+  static const _kOrange = Color(0xFFE87722);
+  static const _kCyan = Color(0xFF4CC9F0);
+  static const _kGreen = Color(0xFF22C55E);
+
+  late final TextEditingController _phoneCtrl;
+  final TextEditingController _codeCtrl = TextEditingController();
+
+  late String _channel;
+  String? _normalizedPhone;
+  bool _codeSent = false;
   bool _sending = false;
   bool _verifying = false;
-  bool _codeSent = false;
-  String? _verificationId;
-  int _countdown = 0;
+  int _resendSeconds = 0;
   Timer? _timer;
   String? _error;
-  String? _fbError;
+  String? _infoBanner;
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialPhone != null && widget.initialPhone!.isNotEmpty) {
-      _phoneCtrl.text = widget.initialPhone!;
+    _channel = widget.initialChannel == 'sms' ? 'sms' : 'whatsapp';
+    _phoneCtrl = TextEditingController(text: widget.initialPhone.trim());
+    if (widget.initialPhone.trim().length >= 8) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sendOtp();
+      });
     }
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     _phoneCtrl.dispose();
     _codeCtrl.dispose();
-    _timer?.cancel();
     super.dispose();
   }
 
-  void _startCountdown() {
-    _countdown = 30;
+  String _formatPhoneInput(String raw) {
+    final clean = raw.replaceAll(RegExp(r'[\s\-\.\(\)]'), '');
+    if (clean.isEmpty) return '';
+    if (clean.startsWith('+')) return clean;
+    if (clean.startsWith('00') && clean.length > 4) {
+      return '+${clean.substring(2)}';
+    }
+    if (clean.startsWith('225') && clean.length >= 11) {
+      return '+$clean';
+    }
+    return '+225$clean';
+  }
+
+  void _startCooldown() {
     _timer?.cancel();
+    setState(() => _resendSeconds = 60);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (_countdown <= 0) {
+      if (!mounted) {
         t.cancel();
+        return;
       }
-      if (mounted) setState(() => _countdown--);
+      if (_resendSeconds <= 1) {
+        t.cancel();
+        setState(() => _resendSeconds = 0);
+      } else {
+        setState(() => _resendSeconds--);
+      }
     });
   }
 
-  /// Normalise un saisi local CI ("01 02 03 04 05") en E.164 ("+2250102030405").
-  String _toE164(String raw) {
-    var s = raw.trim().replaceAll(RegExp(r'[\s\-\(\)]'), '');
-    if (s.startsWith('+')) return s;
-    if (s.startsWith('00')) return '+${s.substring(2)}';
-    if (s.startsWith('225')) return '+$s';
-    return '+225$s';
-  }
-
-  Future<void> _sendCode() async {
-    final raw = _phoneCtrl.text.trim();
-    if (raw.isEmpty || raw.length < 8) {
-      setState(() => _error = 'Numéro de téléphone invalide');
+  Future<void> _sendOtp() async {
+    final phoneE164 = _formatPhoneInput(_phoneCtrl.text);
+    if (phoneE164.length < 10) {
+      setState(() => _error = 'Numero invalide. Exemple : 0700000000 ou +2250700000000.');
       return;
     }
-    final phone = _toE164(raw);
     setState(() {
       _sending = true;
       _error = null;
-      _fbError = null;
+      _infoBanner = null;
     });
-
     try {
-      await fb.FirebaseAuth.instance.verifyPhoneNumber(
-        phoneNumber: phone,
-        timeout: const Duration(seconds: 60),
-        verificationCompleted: (cred) async {
-          if (!mounted) return;
-          _codeCtrl.text = cred.smsCode ?? '';
-          await _verifyCode(cred);
-        },
-        verificationFailed: (e) {
-          if (!mounted) return;
-          setState(() {
-            _sending = false;
-            _fbError = 'Erreur: ${e.message}';
-          });
-        },
-        codeSent: (vid, token) {
-          if (!mounted) return;
-          setState(() {
-            _verificationId = vid;
-            _codeSent = true;
-            _sending = false;
-          });
-          _startCountdown();
-        },
-        codeAutoRetrievalTimeout: (vid) {
-          _verificationId = vid;
-        },
-      );
-    } catch (e) {
+      final res = await http
+          .post(
+            Uri.parse('${babifixApiBaseUrl()}/api/auth/send-phone-otp/'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'phone_e164': phoneE164,
+              'channel': _channel,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (!mounted) return;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode == 200 && data['ok'] == true) {
+        final canalLabel = _channel == 'whatsapp' ? 'WhatsApp' : 'SMS';
+        setState(() {
+          _normalizedPhone = (data['phone_e164'] ?? phoneE164).toString();
+          _codeSent = true;
+          _sending = false;
+          _infoBanner =
+              'Code a 6 chiffres envoye par $canalLabel au ${_normalizedPhone!}.';
+        });
+        _startCooldown();
+      } else {
+        setState(() {
+          _sending = false;
+          _error = (data['detail'] ?? data['error'] ?? 'Envoi impossible.')
+              .toString();
+        });
+      }
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _sending = false;
-        _fbError = userFriendlyError(e);
+        _error = 'Reseau indisponible. Verifiez votre connexion.';
       });
     }
   }
 
-  Future<void> _verifyCode([fb.PhoneAuthCredential? cred]) async {
-    if (cred == null) {
-      final code = _codeCtrl.text.trim();
-      if (code.isEmpty || code.length < 4) {
-        setState(() => _error = 'Code invalide');
-        return;
-      }
-      if (_verificationId == null) {
-        setState(() => _error = 'Aucune vérification en cours');
-        return;
-      }
-      cred = fb.PhoneAuthProvider.credential(
-        verificationId: _verificationId!,
-        smsCode: code,
-      );
+  Future<void> _verifyOtp() async {
+    final otp = _codeCtrl.text.trim();
+    if (otp.length != 6) {
+      setState(() => _error = 'Entrez les 6 chiffres du code recu.');
+      return;
     }
-
+    final phoneE164 = _normalizedPhone ?? _formatPhoneInput(_phoneCtrl.text);
     setState(() {
       _verifying = true;
       _error = null;
     });
-
     try {
-      final userCred = await fb.FirebaseAuth.instance.signInWithCredential(cred);
-      final idToken = await userCred.user?.getIdToken();
-      if (idToken == null) throw Exception('No Firebase ID token');
-
-      final ok = await _sendTokenToBackend(idToken);
-      if (ok && mounted) {
-        widget.onVerified();
+      final res = await http
+          .post(
+            Uri.parse('${babifixApiBaseUrl()}/api/auth/verify-phone-otp/'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'phone_e164': phoneE164,
+              'otp': otp,
+              'app_role': widget.appRole,
+              'mode': widget.mode,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (!mounted) return;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode == 200 && (data['ok'] == true || data['verified'] == true)) {
+        final result = PhoneOtpResult(
+          phoneE164: (data['phone_e164'] ?? phoneE164).toString(),
+          channel: _channel,
+          existingAccount: data['existing_account'] == true,
+          phoneVerificationProof: data['phone_verification_proof']?.toString(),
+          accessToken: (data['token'] ?? data['access'])?.toString(),
+          refreshToken: data['refresh']?.toString(),
+          role: data['role']?.toString(),
+          username: data['username']?.toString(),
+          phoneVerified: data['phone_verified'] != false,
+        );
+        Navigator.of(context).pop(result);
+        return;
       }
-    } catch (e) {
+      setState(() {
+        _verifying = false;
+        _error = (data['detail'] ?? data['error'] ?? 'Code incorrect ou expire.')
+            .toString();
+      });
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _verifying = false;
-        _fbError = 'Code incorrect: $e';
+        _error = 'Verification impossible pour le moment.';
       });
     }
   }
 
-  Future<bool> _sendTokenToBackend(String idToken) async {
-    final base = widget.apiBase ?? babifixApiBaseUrl();
-    final token = widget.authToken ?? await readStoredApiToken();
-    if (token == null || token.isEmpty) {
-      setState(() => _error = 'Non authentifié');
-      return false;
-    }
-
-    final res = await http.post(
-      Uri.parse('$base/api/auth/verify-otp'),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({'firebase_token': idToken}),
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _kNavy,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text(
+          widget.title,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: _kCard,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.1),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: _kOrange.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.phonelink_lock_rounded,
+                            color: _kOrange,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            widget.subtitle,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13.5,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Canal de reception du code',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _ChannelChip(
+                            label: 'WhatsApp',
+                            icon: Icons.chat_rounded,
+                            selected: _channel == 'whatsapp',
+                            accent: _kGreen,
+                            onTap: _sending
+                                ? null
+                                : () => setState(() => _channel = 'whatsapp'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _ChannelChip(
+                            label: 'SMS',
+                            icon: Icons.sms_rounded,
+                            selected: _channel == 'sms',
+                            accent: _kCyan,
+                            onTap: _sending
+                                ? null
+                                : () => setState(() => _channel = 'sms'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _phoneCtrl,
+                      enabled: widget.allowEditPhone && !_sending,
+                      keyboardType: TextInputType.phone,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Numero de telephone (Cote d\'Ivoire)',
+                        labelStyle: const TextStyle(color: Colors.white60),
+                        hintText: 'Ex: 0700000000',
+                        hintStyle: const TextStyle(color: Colors.white30),
+                        prefixIcon: const Icon(
+                          Icons.phone_android_rounded,
+                          color: _kOrange,
+                        ),
+                        filled: true,
+                        fillColor: Colors.white.withValues(alpha: 0.05),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(color: _kOrange),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _kOrange,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed:
+                            (_sending || (_codeSent && _resendSeconds > 0))
+                                ? null
+                                : _sendOtp,
+                        icon: _sending
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.send_rounded, size: 18),
+                        label: Text(
+                          _codeSent
+                              ? (_resendSeconds > 0
+                                  ? 'Renvoyer dans ${_resendSeconds}s'
+                                  : 'Renvoyer le code')
+                              : 'Envoyer le code OTP',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_infoBanner != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _kGreen.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _kGreen.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.mark_chat_read_rounded,
+                              color: _kGreen,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _infoBanner!,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_codeSent) ...[
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: _codeCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        autofillHints: const [AutofillHints.oneTimeCode],
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 8,
+                        ),
+                        decoration: InputDecoration(
+                          counterText: '',
+                          labelText: 'Code OTP a 6 chiffres',
+                          labelStyle: const TextStyle(color: Colors.white60),
+                          hintText: '000000',
+                          hintStyle: const TextStyle(color: Colors.white24),
+                          filled: true,
+                          fillColor: Colors.white.withValues(alpha: 0.06),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: const BorderSide(color: _kCyan),
+                          ),
+                        ),
+                        onSubmitted: (_) => _verifyOtp(),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 50,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: _kGreen,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: _verifying ? null : _verifyOtp,
+                          child: _verifying
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  'Valider le code',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
+                    if (_error != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.redAccent.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: Colors.redAccent,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _error!,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextButton.icon(
+                onPressed: () {
+                  showBabifixToast(
+                    context,
+                    type: BabifixToastType.info,
+                    message:
+                        'Verifiez votre reseau ou essayez l\'autre canal (WhatsApp / SMS).',
+                  );
+                },
+                icon: const Icon(Icons.help_outline_rounded, color: _kCyan),
+                label: const Text(
+                  'Vous ne recevez pas le code ?',
+                  style: TextStyle(color: _kCyan),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
-
-    if (res.statusCode == 200) {
-      return true;
-    }
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    setState(() => _error = '${data['error'] ?? 'Erreur serveur'}');
-    return false;
   }
+}
+
+class _ChannelChip extends StatelessWidget {
+  const _ChannelChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final Color accent;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final isLight = cs.brightness == Brightness.light;
-    final bg = isLight ? const Color(0xFFF8FAFC) : const Color(0xFF0D1117);
-    final cardBg = isLight ? Colors.white : const Color(0xFF161B22);
-    final textPrimary = isLight ? const Color(0xFF0F172A) : Colors.white;
-    final textSecondary = isLight ? const Color(0xFF64748B) : const Color(0xFF9CA3AF);
-
-    return Scaffold(
-      backgroundColor: bg,
-      appBar: AppBar(
-        backgroundColor: cardBg,
-        title: const Text('Vérification téléphone'),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.04),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? accent : Colors.white.withValues(alpha: 0.12),
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.phone_android_rounded,
-              size: 64,
-              color: BabifixDesign.iconOnLight,
+            Icon(icon, size: 17, color: selected ? accent : Colors.white60),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
             ),
-            const SizedBox(height: 16),
-            Text(
-              'Vérifiez votre numéro',
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: textPrimary,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Un code de vérification sera envoyé par SMS',
-              style: theme.textTheme.bodyMedium?.copyWith(color: textSecondary),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 32),
-
-            if (!_codeSent) ...[
-              Container(
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: textSecondary.withValues(alpha: 0.2)),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: TextField(
-                  controller: _phoneCtrl,
-                  keyboardType: TextInputType.phone,
-                  style: TextStyle(color: textPrimary, fontSize: 16, fontWeight: FontWeight.w600),
-                  decoration: InputDecoration(
-                    filled: false,
-                    labelText: 'Numéro (+225 XX XX XX XX)',
-                    labelStyle: TextStyle(color: textSecondary),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    prefixText: '+225 ',
-                    prefixStyle: TextStyle(color: textPrimary, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 50,
-                child: ElevatedButton(
-                  onPressed: _sending ? null : _sendCode,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: BabifixDesign.cyan,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: _sending
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: BabifixRingLoader.cyan(size: 28),
-                        )
-                      : const Text(
-                          'Envoyer le code',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                        ),
-                ),
-              ),
-            ],
-
-            if (_codeSent) ...[
-              Container(
-                decoration: BoxDecoration(
-                  color: cardBg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: textSecondary.withValues(alpha: 0.2)),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: TextField(
-                  controller: _codeCtrl,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 28, letterSpacing: 8, color: textPrimary, fontWeight: FontWeight.w800),
-                  decoration: InputDecoration(
-                    filled: false,
-                    labelText: 'Code à 6 chiffres',
-                    labelStyle: TextStyle(color: textSecondary),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    counterText: '',
-                  ),
-                  onSubmitted: (_) => _verifyCode(),
-                ),
-              ),
-              if (kDebugMode)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    '🔧 Mode développement : entrez 000000',
-                    style: TextStyle(color: BabifixDesign.warning, fontSize: 12),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 50,
-                child: ElevatedButton(
-                  onPressed: _verifying ? null : () => _verifyCode(),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: BabifixDesign.cyan,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: _verifying
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: BabifixRingLoader.cyan(size: 28),
-                        )
-                      : const Text(
-                          'Vérifier',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                        ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (_countdown > 0)
-                Text(
-                  'Renvoyer dans $_countdown s',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: textSecondary),
-                )
-              else
-                TextButton(
-                  onPressed: _sending ? null : _sendCode,
-                  child: const Text('Renvoyer le code'),
-                ),
-            ],
-
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: BabifixDesign.error.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: BabifixDesign.error),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ],
-
-            if (_fbError != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: BabifixDesign.error.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  _fbError!,
-                  style: TextStyle(color: BabifixDesign.error, fontSize: 13),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ],
           ],
         ),
       ),

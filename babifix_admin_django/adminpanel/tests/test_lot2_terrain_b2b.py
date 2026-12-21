@@ -428,7 +428,7 @@ class Lot2TerrainAndB2BTests(TestCase):
         self.assertEqual(r_fail.status_code, 400)
         self.assertEqual(r_fail.json()["error"], "credit_prepaye_insuffisant")
 
-        # Recharge 150 000 FCFA puis intervention 40 000 FCFA -> debitee automatiquement
+        # Recharge 150 000 FCFA puis intervention 40 000 FCFA -> solde verifie mais PAS encore debite avant cloture
         r_top = self.http.post(
             "/api/pro/topup/",
             data=json.dumps({"amount_fcfa": 150000}),
@@ -443,7 +443,8 @@ class Lot2TerrainAndB2BTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {b2b_tok}",
         )
         self.assertEqual(r_ok.status_code, 200)
-        self.assertEqual(r_ok.json()["solde_prepaye_fcfa"], 110000.0)
+        self.assertEqual(r_ok.json()["solde_prepaye_fcfa"], 150000.0)
+        self.assertTrue(r_ok.json()["prepaid_debited_at_closing"])
         ref_b2b = r_ok.json()["reservation_reference"]
 
         # Admin assignation Task Force B2B fermee : refuse artisan non Task Force
@@ -470,11 +471,23 @@ class Lot2TerrainAndB2BTests(TestCase):
         )
         self.assertEqual(r_ass.status_code, 200)
 
-        # Cloture intervention -> facture mensuelle avec TVA 18% UNIQUEMENT sur commission (4000) + abonnement (100000)
+        # Cloture effective (QR + video) -> imputation reelle sur le solde prepaye + facture mensuelle TVA 18%
+        from adminpanel.services.b2b_service import B2BService
+
         resa = Reservation.objects.get(reference=ref_b2b)
+        resa.arrival_qr_verified = True
+        resa.preuve_video_cloture_url = "/media/b2b_proof.mp4"
         resa.statut = Reservation.Status.DONE
         resa.prestation_terminee_at = timezone.now()
-        resa.save(update_fields=["statut", "prestation_terminee_at"])
+        resa.save(update_fields=[
+            "arrival_qr_verified",
+            "preuve_video_cloture_url",
+            "statut",
+            "prestation_terminee_at",
+        ])
+        settle_res = B2BService.settle_intervention_at_closing(resa)
+        self.assertTrue(settle_res["ok"])
+        self.assertEqual(settle_res["solde_prepaye_fcfa"], 110000.0)
         periode = resa.prestation_terminee_at.strftime("%Y-%m")
         r_inv = self.http.get(
             f"/api/pro/invoice/?periode={periode}",

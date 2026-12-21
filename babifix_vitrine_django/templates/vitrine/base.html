@@ -22,8 +22,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=EB+Garamond:ital,wght@0,600;1,500;1,700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'vitrine/vitrine-shell.css' %}?v=20261201c">
+  <link rel="stylesheet" href="{% static 'vitrine/vitrine-shell.css' %}?v=20261219a">
   {% block extra_css %}{% endblock %}
+  <script type="speculationrules">
+  {
+    "prerender": [
+      {
+        "source": "list",
+        "urls": [
+          "{% url 'vitrine-services-index' %}",
+          "{% url 'vitrine-devenir-prestataire' %}",
+          "{% url 'vitrine-entreprises-b2b' %}",
+          "{% url 'vitrine-download-client' %}",
+          "{% url 'vitrine-creer-compte' %}",
+          "{% url 'vitrine-proposer-metier' %}"
+        ],
+        "eagerness": "moderate"
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
 <div id="progress-bar" aria-hidden="true"></div>
@@ -68,7 +86,7 @@
           <span>Sombre</span>
         </button>
       </div>
-      <a class="bx-nav-cta" href="{% url 'vitrine-download-client' %}" data-magnetic>Télécharger l'app</a>
+      <a class="bx-nav-cta" href="{% url 'vitrine-download-client' %}">Télécharger l'app</a>
       <button type="button" class="bx-burger" id="bxBurgerBtn" aria-label="Ouvrir le menu" aria-expanded="false">
         <span></span><span></span><span></span>
       </button>
@@ -229,8 +247,8 @@
 
 <script src="{% static 'vitrine/vendor/gsap.min.js' %}"></script>
 <script src="{% static 'vitrine/vendor/ScrollTrigger.min.js' %}"></script>
-<script src="{% static 'vitrine/vitrine-shell.js' %}?v=20261202f"></script>
-<script src="{% static 'vitrine/vitrine-motion.js' %}?v=20261207b"></script>
+<script src="{% static 'vitrine/vitrine-shell.js' %}?v=20261219a"></script>
+<script src="{% static 'vitrine/vitrine-motion.js' %}?v=20261219a"></script>
 {% block extra_js %}{% endblock %}
 {% include 'vitrine/_consent_analytics.html' %}
 </body>

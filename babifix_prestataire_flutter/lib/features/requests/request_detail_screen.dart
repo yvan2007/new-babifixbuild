@@ -3,16 +3,19 @@ import '../../babifix_api_config.dart';
 import '../../shared/auth_utils.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import 'devis_kanban_editor_screen.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../babifix_design_system.dart';
 import '../../shared/error_utils.dart';
 import '../../shared/services/babifix_remote_config.dart';
+import '../../shared/services/offline_mission_queue.dart';
 import '../../services/call_service.dart';
 import '../../services/babifix_api.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
@@ -23,6 +26,7 @@ import '../../shared/widgets/inline_problem_video_player.dart';
 import '../call/call_history_screen.dart';
 import 'client_journal_viewer.dart';
 import 'execution_actions_widget.dart';
+import 'lot2b_pro_widgets.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 
 class RequestDetailScreen extends StatefulWidget {
@@ -66,6 +70,7 @@ class RequestDetailScreen extends StatefulWidget {
     this.sosFeeFcfa = 0,
     this.sosSector = '',
     this.sosUnclaimed = false,
+    this.hardwarePickup,
   });
 
   final String reference;
@@ -124,6 +129,7 @@ class RequestDetailScreen extends StatefulWidget {
   final int sosFeeFcfa;
   final String sosSector;
   final bool sosUnclaimed;
+  final Map<String, dynamic>? hardwarePickup;
 
   @override
   State<RequestDetailScreen> createState() => _RequestDetailScreenState();
@@ -133,6 +139,9 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
   bool _isSubmitting = false;
   late String _currentStatus;
   late bool _sosUnclaimed;
+  Map<String, dynamic>? _hardwarePickup;
+  bool _verifyingPickup = false;
+  bool _syncingOffline = false;
 
   String get reference => widget.reference;
   String get client => widget.client;
@@ -173,6 +182,122 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     super.initState();
     _currentStatus = widget.apiStatus;
     _sosUnclaimed = widget.sosUnclaimed;
+    _hardwarePickup = widget.hardwarePickup != null
+        ? Map<String, dynamic>.from(widget.hardwarePickup!)
+        : null;
+    unawaited(OfflineMissionQueue.instance.init());
+    if (_currentStatus == 'DEMANDE_ENVOYEE' || _currentStatus == 'En attente') {
+      unawaited(
+        ReservationApi.ackDispatch(widget.reference)
+            .then((_) => null)
+            .catchError((_) => null),
+      );
+    }
+  }
+
+  Future<void> _verifyHardwarePickup() async {
+    final code = (_hardwarePickup?['pickup_code'] ?? '').toString().trim();
+    if (code.isEmpty || _verifyingPickup) return;
+    setState(() => _verifyingPickup = true);
+    try {
+      final partnerId = (_hardwarePickup?['partner_id'] as num?)?.toInt();
+      final res = await HardwareApi.verifyPickup(
+        pickupCode: code,
+        partnerId: partnerId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _verifyingPickup = false;
+        _hardwarePickup = {
+          ...?_hardwarePickup,
+          'statut': res['statut'] ?? 'PENDING',
+          'pickup_verified': true,
+        };
+      });
+      showBabifixToast(
+        context,
+        type: BabifixToastType.success,
+        message: 'Retrait quincaillerie valide ($code).',
+      );
+    } on BabifixApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _verifyingPickup = false);
+      showBabifixToast(context, type: BabifixToastType.error, message: e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _verifyingPickup = false);
+      showBabifixToast(
+        context,
+        type: BabifixToastType.error,
+        message: 'Erreur reseau lors de la verification retrait.',
+      );
+    }
+  }
+
+  Future<void> _syncOfflineQueueNow() async {
+    if (_syncingOffline) return;
+    setState(() => _syncingOffline = true);
+    final n = await OfflineMissionQueue.instance.syncAll();
+    if (!mounted) return;
+    setState(() => _syncingOffline = false);
+    showBabifixToast(
+      context,
+      type: n > 0 ? BabifixToastType.success : BabifixToastType.info,
+      message: n > 0
+          ? '$n preuve(s) hors-ligne synchronisee(s) avec succes.'
+          : 'Connexion toujours indisponible : preuves conservees en attente.',
+    );
+  }
+
+  Future<void> _openOfflineArrivalFallback() async {
+    final ctrl = TextEditingController();
+    final qr = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Arrivee sur site (mode hors-ligne)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Scannez ou saisissez le code QR / code mission affiche sur le telephone du client. Il sera synchronise automatiquement des retour du reseau.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                labelText: 'Code QR ou reference mission',
+                hintText: 'Ex : ARR-XXXX ou RES-XXXX',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Enregistrer localement'),
+          ),
+        ],
+      ),
+    );
+    if (qr == null || qr.isEmpty) return;
+    await OfflineMissionQueue.instance.enqueueArrivalQr(
+      reference: widget.reference,
+      qrCode: qr,
+    );
+    await OfflineMissionQueue.instance.syncAll();
+    if (!mounted) return;
+    showBabifixToast(
+      context,
+      type: BabifixToastType.success,
+      message: 'Arrivee enregistree localement et en attente de synchronisation.',
+    );
   }
 
   Future<void> _claimSos() async {
@@ -672,6 +797,149 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
               delegate: SliverChildListDelegate([
                 // Status badge
                 _StatusBadge(status: apiStatus),
+                ValueListenableBuilder<int>(
+                  valueListenable: OfflineMissionQueue.instance.pendingCount,
+                  builder: (_, pendingCount, __) {
+                    if (pendingCount <= 0) return const SizedBox.shrink();
+                    return Container(
+                      margin: const EdgeInsets.only(top: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.cloud_off_rounded,
+                            color: Color(0xFFF59E0B),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Mode hors-ligne : $pendingCount preuve(s) en attente d\'envoi auto.',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: _syncingOffline ? null : _syncOfflineQueueNow,
+                            child: Text(_syncingOffline ? '...' : 'Sync'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                if (_hardwarePickup != null &&
+                    '${_hardwarePickup!['pickup_code'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  _SectionCard(
+                    icon: Icons.store_mall_directory_rounded,
+                    title: 'Bon de Commande Quincaillerie',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFE87722), Color(0xFFC2410C)],
+                    ),
+                    children: [
+                      _InfoRow(
+                        label: 'Bon N°',
+                        value: '${_hardwarePickup!['bon_commande_ref'] ?? ''}',
+                      ),
+                      const SizedBox(height: 6),
+                      _InfoRow(
+                        label: 'Partenaire',
+                        value: '${_hardwarePickup!['partner_name'] ?? 'Quincaillerie BABIFIX'}',
+                      ),
+                      const SizedBox(height: 6),
+                      _InfoRow(
+                        label: 'Pieces Ligne A',
+                        value: '${_hardwarePickup!['montant_fcfa'] ?? 0} FCFA (0 % comm.)',
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE87722).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0xFFE87722).withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Code retrait quincaillerie',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    '${_hardwarePickup!['pickup_code'] ?? ''}',
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Copier le code',
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text: '${_hardwarePickup!['pickup_code'] ?? ''}',
+                                  ),
+                                );
+                                showBabifixToast(
+                                  context,
+                                  type: BabifixToastType.info,
+                                  message: 'Code retrait copie.',
+                                );
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 18),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_hardwarePickup!['pickup_verified'] != true) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _verifyingPickup ? null : _verifyHardwarePickup,
+                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                            label: Text(
+                              _verifyingPickup
+                                  ? 'Validation en cours...'
+                                  : 'Confirmer retrait du materiel',
+                            ),
+                          ),
+                        ),
+                      ] else ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Materiel recupere en quincaillerie (verifie)',
+                          style: TextStyle(
+                            color: Color(0xFF16A34A),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 20),
 
                 // Client info
@@ -1071,6 +1339,11 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  ProLot2bMissionPanel(
+                    reservationReference: reference,
+                    statut: apiStatus,
                   ),
                 ],
                 // Bouton "Voir le journal client" : utile dès que la
@@ -1475,40 +1748,192 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
       Navigator.of(context).pop();
       final qrPayload = (qr['verify_url'] ?? qr['arrival_qr_token'] ?? '').toString();
       final tokenCode = (qr['pro_card_code'] ?? qr['arrival_qr_token'] ?? '').toString();
+      final teamMode = (qr['team_mode'] ?? 'solo').toString();
+      final assistants = ((qr['assistants'] as List?) ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final squadMembers = ((qr['squad_members'] as List?) ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final selectedIds = assistants
+          .map((a) => (a['id'] as num?)?.toInt())
+          .whereType<int>()
+          .toSet();
+      bool savingTeam = false;
+
       await showModalBottomSheet<void>(
         context: context,
+        isScrollControlled: true,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        builder: (ctx) => SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Protocole Anti-Apprenti : QR d\'arrivée',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Faites scanner ce QR au client à votre arrivée pour activer la garantie 7-14 jours et certifier votre présence.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12.5, color: Colors.black54),
-                ),
-                const SizedBox(height: 16),
-                QrImageView(
-                  data: qrPayload,
-                  version: QrVersions.auto,
-                  size: 180,
-                ),
-                const SizedBox(height: 10),
-                SelectableText(
-                  tokenCode,
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                ),
-              ],
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setS) => SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    teamMode == 'escouade'
+                        ? 'QR d\'arrivée Escouade Multi-Artisans'
+                        : 'Protocole Anti-Apprenti : QR Groupe',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Faites scanner ce QR au client à votre arrivée pour activer la garantie 7-14 jours. Zero inconnu sur le chantier.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 16),
+                  QrImageView(
+                    data: qrPayload,
+                    version: QrVersions.auto,
+                    size: 180,
+                  ),
+                  const SizedBox(height: 10),
+                  SelectableText(
+                    tokenCode,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                  ),
+                  if (assistants.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Assistants declares autorises sur cette mission',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 6),
+                          ...assistants.map((a) {
+                            final aid = (a['id'] as num?)?.toInt();
+                            final reqPatron = a['requires_patron'] == true;
+                            return CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              value: aid != null && selectedIds.contains(aid),
+                              title: Text(
+                                '${a['public_name'] ?? 'Assistant'} · ${a['role_label'] ?? a['role']}',
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                reqPatron
+                                    ? 'Presence physique du patron obligatoire'
+                                    : 'Delegation senior autonome Pro Gold',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              onChanged: aid == null
+                                  ? null
+                                  : (checked) {
+                                      setS(() {
+                                        if (checked == true) {
+                                          selectedIds.add(aid);
+                                        } else {
+                                          selectedIds.remove(aid);
+                                        }
+                                      });
+                                    },
+                            );
+                          }),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              onPressed: savingTeam
+                                  ? null
+                                  : () async {
+                                      setS(() => savingTeam = true);
+                                      try {
+                                        await ReservationApi.setMissionTeam(
+                                          reference,
+                                          selectedIds.toList(),
+                                        );
+                                        if (ctx.mounted) {
+                                          showBabifixToast(
+                                            ctx,
+                                            type: BabifixToastType.success,
+                                            message: 'Equipe autorisee mise a jour sur le QR Groupe.',
+                                          );
+                                        }
+                                      } catch (err) {
+                                        if (ctx.mounted) {
+                                          showBabifixToast(
+                                            ctx,
+                                            type: BabifixToastType.error,
+                                            message: userFriendlyError(err),
+                                          );
+                                        }
+                                      } finally {
+                                        if (ctx.mounted) setS(() => savingTeam = false);
+                                      }
+                                    },
+                              child: Text(savingTeam ? 'Enregistrement...' : 'Confirmer les assistants presents'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (squadMembers.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Membres Escouade Babifix (scan individuel)',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 6),
+                          ...squadMembers.map((m) {
+                            final verified = m['arrival_qr_verified'] == true;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    verified ? Icons.verified_rounded : Icons.qr_code_2_rounded,
+                                    size: 16,
+                                    color: verified ? const Color(0xFF15803D) : const Color(0xFF475569),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${m['provider_nom']} (${m['role']}) · ${m['arrival_qr_token']}',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -1516,6 +1941,10 @@ class _RequestDetailScreenState extends State<RequestDetailScreen> {
     } catch (e) {
       if (!context.mounted) return;
       Navigator.of(context).pop();
+      if (e is! BabifixApiException) {
+        await _openOfflineArrivalFallback();
+        return;
+      }
       showBabifixToast(
         context,
         type: BabifixToastType.error,
