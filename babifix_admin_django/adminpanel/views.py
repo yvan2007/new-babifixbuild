@@ -843,8 +843,19 @@ def api_admin_kyc_media(request, subfolder, filename):
     safe_name = os.path.basename(filename)
     filepath = os.path.join(settings.BASE_DIR, "private_kyc", subfolder, safe_name)
     if not os.path.isfile(filepath):
-        return JsonResponse({"error": "not_found"}, status=404)
-    return FileResponse(open(filepath, "rb"))
+        logger.info("KYC media absent du disque: %s/%s", subfolder, safe_name)
+        resp = JsonResponse(
+            {
+                "error": "not_found",
+                "message": "Document KYC introuvable sur le serveur (stockage persistant requis apres redeploy).",
+            },
+            status=404,
+        )
+        resp["Cache-Control"] = "no-store"
+        return resp
+    resp = FileResponse(open(filepath, "rb"))
+    resp["Cache-Control"] = "private, max-age=60"
+    return resp
 
 
 def _is_in_cote_ivoire(lat, lon):
@@ -7182,12 +7193,16 @@ def api_prestataire_requests(request):
         now_sos = timezone.now()
         open_sos_ids: list[int] = []
         if not status or status == Reservation.Status.DEMANDE_ENVOYEE:
-            open_sos_qs = Reservation.objects.filter(
-                sos_mode=True,
-                assigned_provider__isnull=True,
-                statut=Reservation.Status.DEMANDE_ENVOYEE,
-            ).filter(Q(sos_expires_at__isnull=True) | Q(sos_expires_at__gte=now_sos))
-            for sres in open_sos_qs.order_by("-id")[:25]:
+            open_sos_qs = list(
+                Reservation.objects.filter(
+                    sos_mode=True,
+                    assigned_provider__isnull=True,
+                    statut=Reservation.Status.DEMANDE_ENVOYEE,
+                )
+                .filter(Q(sos_expires_at__isnull=True) | Q(sos_expires_at__gte=now_sos))
+                .order_by("-id")[:25]
+            )
+            for sres in open_sos_qs:
                 sector_provs = [p.id for p, _ in find_sector_sos_providers(sres)]
                 if prov.id in sector_provs:
                     open_sos_ids.append(sres.id)
@@ -7705,6 +7720,7 @@ def api_client_check_provider_availability(request):
         )
 
     from datetime import date, time as dt_time
+    from .models import PrestataireAvailabilitySlot
 
     try:
         check_date = date.fromisoformat(date_str)
@@ -7751,7 +7767,7 @@ def api_client_check_provider_availability(request):
 
     if time_str:
         try:
-            time_str_clean = time_str.replace(":", ".")
+            time_str_clean = time_str.strip().replace(".", ":")
             check_time = dt_time.fromisoformat(time_str_clean)
             check_time_minutes = check_time.hour * 60 + check_time.minute
 

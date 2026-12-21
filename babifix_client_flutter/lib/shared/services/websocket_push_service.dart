@@ -12,6 +12,7 @@ class WebSocketPushService {
   WebSocketChannel? _channel;
   StreamSubscription? _subscription;
   Timer? _reconnectTimer;
+  int _reconnectAttempts = 0;
   bool _isConnected = false;
 
   final _categoryController =
@@ -48,6 +49,7 @@ class WebSocketPushService {
   }
 
   void _onMessage(dynamic message) {
+    _reconnectAttempts = 0;
     try {
       final data = jsonDecode(message as String) as Map<String, dynamic>;
       final type = data['type'] as String?;
@@ -107,8 +109,11 @@ class WebSocketPushService {
 
   void _scheduleReconnect() {
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 5), () {
-      debugPrint('WebSocketPush: Reconnexion...');
+    final delaySec =
+        (_reconnectAttempts < 4) ? (5 << _reconnectAttempts) : 60;
+    _reconnectAttempts++;
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      debugPrint('WebSocketPush: Reconnexion (backoff ${delaySec}s)...');
       connect();
     });
   }

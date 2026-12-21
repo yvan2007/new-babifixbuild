@@ -31,6 +31,7 @@ class PrestataireRealTimeSyncService {
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSubscription;
   Timer? _reconnectTimer;
+  int _reconnectAttempts = 0;
   bool _started = false;
   bool _stopped = false;
 
@@ -107,7 +108,10 @@ class PrestataireRealTimeSyncService {
           _scheduleReconnect();
         },
         onDone: () {
-          debugPrint('PrestataireRT: WS closed');
+          debugPrint('PrestataireRT: WS closed (code=${channel.closeCode})');
+          if (channel.closeCode == 4401 || channel.closeCode == 4403) {
+            return;
+          }
           _scheduleReconnect();
         },
         cancelOnError: true,
@@ -122,10 +126,14 @@ class PrestataireRealTimeSyncService {
   void _scheduleReconnect() {
     _reconnectTimer?.cancel();
     if (_stopped) return;
-    _reconnectTimer = Timer(const Duration(seconds: 5), _connect);
+    final delaySec =
+        (_reconnectAttempts < 4) ? (5 << _reconnectAttempts) : 60;
+    _reconnectAttempts++;
+    _reconnectTimer = Timer(Duration(seconds: delaySec), _connect);
   }
 
   void _onMessage(dynamic data) {
+    _reconnectAttempts = 0;
     try {
       if (data is! String) return;
       final msg = jsonDecode(data) as Map<String, dynamic>;

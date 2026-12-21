@@ -447,6 +447,8 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
   Timer? _proPollTimer;
   Timer? _proWsReconnectTimer;
   Timer? _clientEventsWsReconnectTimer;
+  int _proWsReconnectAttempts = 0;
+  int _clientEventsWsReconnectAttempts = 0;
   bool _isAppForeground = true;
   bool _proWsConnected = false;
   bool _proSyncSeeded = false;
@@ -1227,6 +1229,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
       );
       final ch = WebSocketChannel.connect(uri);
       _clientEventsWsSub = ch.stream.listen((raw) {
+        _clientEventsWsReconnectAttempts = 0;
         try {
           final m = jsonDecode(raw as String) as Map<String, dynamic>;
           final typ = '${m['type'] ?? ''}';
@@ -1278,17 +1281,31 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
           }
         } catch (_) {}
       }, onError: (_) {
-        _clientEventsWsReconnectTimer?.cancel();
-        _clientEventsWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-          if (mounted) _connectClientEventsWs(jwt);
-        });
+        _scheduleClientEventsWsReconnect(ch.closeCode);
       }, onDone: () {
-        _clientEventsWsReconnectTimer?.cancel();
-        _clientEventsWsReconnectTimer = Timer(const Duration(seconds: 4), () {
-          if (mounted) _connectClientEventsWs(jwt);
-        });
+        _scheduleClientEventsWsReconnect(ch.closeCode);
       });
     } catch (_) {}
+  }
+
+  void _scheduleClientEventsWsReconnect(int? closeCode) {
+    _clientEventsWsReconnectTimer?.cancel();
+    if (!mounted || !_isAppForeground) return;
+    if (closeCode == 4401 || closeCode == 4403) {
+      debugPrint('ClientEventsWS: stop reconnexion (closeCode=$closeCode)');
+      return;
+    }
+    final delaySec = (_clientEventsWsReconnectAttempts < 4)
+        ? (5 << _clientEventsWsReconnectAttempts)
+        : 60;
+    _clientEventsWsReconnectAttempts++;
+    _clientEventsWsReconnectTimer = Timer(Duration(seconds: delaySec), () async {
+      if (!mounted || !_isAppForeground) return;
+      final freshToken = await readStoredApiToken();
+      if (freshToken != null && freshToken.isNotEmpty && mounted) {
+        _connectClientEventsWs(freshToken);
+      }
+    });
   }
 
   Future<void> _registerRealtimeAfterAuth() async {
@@ -1312,6 +1329,7 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
       _wsSub = ch.stream.listen(
         (raw) {
           _proWsConnected = true;
+          _proWsReconnectAttempts = 0;
           try {
             final m = jsonDecode(raw as String) as Map<String, dynamic>;
             final t = '${m['type'] ?? ''}';
@@ -1423,20 +1441,33 @@ class _PrestataireFlowState extends State<_PrestataireFlow>
         },
         onError: (_) {
           _proWsConnected = false;
-          _proWsReconnectTimer?.cancel();
-          _proWsReconnectTimer = Timer(const Duration(seconds: 6), () {
-            if (mounted && _isAppForeground) _connectPrestataireWs(jwt);
-          });
+          _scheduleProWsReconnect(ch.closeCode);
         },
         onDone: () {
           _proWsConnected = false;
-          _proWsReconnectTimer?.cancel();
-          _proWsReconnectTimer = Timer(const Duration(seconds: 6), () {
-            if (mounted && _isAppForeground) _connectPrestataireWs(jwt);
-          });
+          _scheduleProWsReconnect(ch.closeCode);
         },
       );
     } catch (_) {}
+  }
+
+  void _scheduleProWsReconnect(int? closeCode) {
+    _proWsReconnectTimer?.cancel();
+    if (!mounted || !_isAppForeground) return;
+    if (closeCode == 4401 || closeCode == 4403) {
+      debugPrint('ProWS: stop reconnexion (closeCode=$closeCode)');
+      return;
+    }
+    final delaySec =
+        (_proWsReconnectAttempts < 4) ? (6 << _proWsReconnectAttempts) : 60;
+    _proWsReconnectAttempts++;
+    _proWsReconnectTimer = Timer(Duration(seconds: delaySec), () async {
+      if (!mounted || !_isAppForeground) return;
+      final freshToken = await readStoredApiToken();
+      if (freshToken != null && freshToken.isNotEmpty && mounted) {
+        _connectPrestataireWs(freshToken);
+      }
+    });
   }
 
   void _handleProviderStatus(Map<String, String> d) {

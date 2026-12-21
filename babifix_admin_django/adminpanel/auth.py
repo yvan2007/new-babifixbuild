@@ -64,24 +64,15 @@ def verify_token(token):
         if "exp" in payload and payload["exp"] < int(time.time()):
             return None
         return payload
+    except signing.SignatureExpired:
+        logger.debug("Token signing expire (reconnexion/refresh requis)")
+        return None
     except signing.BadSignature as e:
         logger.debug("Token verification failed: %s", e)
-    except signing.SignatureExpired:
-        logger.debug("Token has expired")
+        return None
     except Exception as e:
         logger.debug("Token verification error: %s", e)
-
-    # 3. Repli ultime JWT
-    try:
-        from .jwt_auth import verify_access_token
-        p = verify_access_token(token)
-        if p:
-            if "uid" not in p:
-                p["uid"] = p.get("user_id") or p.get("sub")
-            return p
-    except Exception:
-        pass
-    return None
+        return None
 
 
 def create_refresh_token(user_id, role):
