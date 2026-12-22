@@ -2,6 +2,24 @@ name: Build iOS IPA (Sans Mac)
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'App a compiler (both, client, prestataire)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - client
+          - prestataire
+      runner:
+        description: 'Runner macOS GitHub Actions'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-latest
   push:
     branches: [master, main]
     paths:
@@ -12,7 +30,8 @@ on:
 jobs:
   build_ios_client:
     name: Build iOS IPA · Client
-    runs-on: macos-latest
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'client'
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     defaults:
       run:
         working-directory: babifix_client_flutter
@@ -54,7 +73,9 @@ jobs:
 
   build_ios_prestataire:
     name: Build iOS IPA · Prestataire
-    runs-on: macos-latest
+    needs: [build_ios_client]
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'prestataire')
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     defaults:
       run:
         working-directory: babifix_prestataire_flutter
