@@ -15,11 +15,12 @@ on:
       runner:
         description: 'Runner macOS GitHub Actions'
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-26-intel'
         type: choice
         options:
-          - macos-15-intel
+          - macos-26-intel
           - macos-latest
+          - macos-15-intel
   push:
     branches: [master, main]
     paths:
@@ -31,7 +32,7 @@ jobs:
   build_ios_client:
     name: Build iOS IPA · Client
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'client'
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     defaults:
       run:
         working-directory: babifix_client_flutter
@@ -75,7 +76,7 @@ jobs:
     name: Build iOS IPA · Prestataire
     needs: [build_ios_client]
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'prestataire')
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     defaults:
       run:
         working-directory: babifix_prestataire_flutter
