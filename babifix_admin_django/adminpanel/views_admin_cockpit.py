@@ -76,14 +76,20 @@ def _sanitize_slug(name: str) -> str:
 
 def compute_sidebar_counts() -> dict:
     """Compteurs globaux fiables pour la navigation laterale, independants des filtres de section."""
-    prov_agg = Provider.objects.filter(is_deleted=False).aggregate(
+    active_prov_qs = Provider.objects.filter(is_deleted=False)
+    prov_agg = active_prov_qs.aggregate(
         pending_providers=Count("id", filter=Q(statut=Provider.Status.PENDING)),
         pending_calls=Count(
             "id",
             filter=Q(whatsapp_interview_requested=True, supervisor_verified_at__isnull=True),
         ),
     )
-    pending_providers = int(prov_agg.get("pending_providers") or 0)
+    linked_ids = active_prov_qs.exclude(user_id=None).values_list("user_id", flat=True)
+    unlinked_pending = UserProfile.objects.filter(
+        role=UserProfile.Role.PRESTATAIRE,
+        is_deleted=False,
+    ).exclude(user_id__in=linked_ids).count()
+    pending_providers = int(prov_agg.get("pending_providers") or 0) + unlinked_pending
     pending_calls = int(prov_agg.get("pending_calls") or 0)
     open_disputes = Dispute.objects.filter(decision=Dispute.Decision.OPEN).count()
     pending_withdrawals = WalletTransaction.objects.filter(

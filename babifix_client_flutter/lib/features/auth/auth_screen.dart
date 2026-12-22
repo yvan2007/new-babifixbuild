@@ -14,6 +14,7 @@ import '../../shared/widgets/babifix_button.dart';
 import '../../shared/widgets/babifix_page_route.dart';
 import '../../shared/widgets/babifix_ring_loader.dart';
 import '../../shared/data/civ_locations.dart';
+import '../../shared/phone_utils.dart';
 import '../../shared/widgets/babifix_snackbar.dart';
 import '../../shared/widgets/civ_commune_quartier_picker.dart';
 
@@ -44,6 +45,8 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
   String _regCountry = 'CI';
   String _preVerifiedPhone = '';
   String _preVerifiedProof = '';
+  double? _regLat;
+  double? _regLon;
   bool hidden = true;
   bool hidden2 = true;
   bool _loading = false;
@@ -247,6 +250,8 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
       phoneE164: verifiedPhone,
       phoneVerificationProof: proof,
       commune: communeCtrl.text.trim(),
+      latitude: _regLat,
+      longitude: _regLon,
       email: emailCtrl.text.trim(),
       password: passCtrl.text,
       countryCode: _regCountry,
@@ -649,7 +654,11 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
             ),
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: IntlPhoneField(
+              key: ValueKey('reg_phone_$_preVerifiedPhone'),
               initialCountryCode: 'CI',
+              initialValue: _preVerifiedPhone.isNotEmpty
+                  ? babifixPhoneNational(_preVerifiedPhone)
+                  : null,
               style: const TextStyle(color: Colors.white, fontSize: 15),
               dropdownTextStyle: const TextStyle(color: Colors.white),
               dropdownIconPosition: IconPosition.trailing,
@@ -687,6 +696,8 @@ class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
             darkSurface: true,
             onSelected: (sel) => setState(() {
               communeCtrl.text = sel.formatted;
+              _regLat = sel.lat;
+              _regLon = sel.lon;
             }),
           ),
           const SizedBox(height: 14),

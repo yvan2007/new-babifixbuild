@@ -419,7 +419,7 @@ def api_admin_export_csv(request, kind):
                 tel = ""
                 if p.user:
                     prof = getattr(p.user, "profile", None)
-                    tel = (prof.phone_e164 if prof and prof.phone_e164 else p.user.username) or ""
+                    tel = (prof.phone_e164 if prof and prof.phone_e164 else p.wallet_phone) or ""
                 created = p.created_at.strftime("%d/%m/%Y %H:%M") if hasattr(p, 'created_at') and p.created_at else ""
                 yield w.writerow(
                     [

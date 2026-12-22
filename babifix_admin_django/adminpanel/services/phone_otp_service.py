@@ -189,6 +189,7 @@ def send_phone_otp(
         "ok": True,
         "phone_e164": phone,
         "channel": ch_used,
+        "is_console_test": ch_used == "console",
         "expires_in": OTP_TTL_SECONDS,
         "existing_account": profile is not None,
     }

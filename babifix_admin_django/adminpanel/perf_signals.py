@@ -27,6 +27,7 @@ CACHE_KEYS_ADMIN_DASHBOARD = (
     "babifix:admin:kpi_payload:v1",
     "babifix:admin:risk_radar:v1",
     "babifix:admin:sidebar_counts:v1",
+    "babifix:sync_missing_done:v1",
 )
 
 
@@ -92,6 +93,7 @@ def register_cache_invalidation():
         Reservation,
         SiteContent,
         SystemSetting,
+        UserProfile,
         WalletTransaction,
     )
 
@@ -105,6 +107,7 @@ def register_cache_invalidation():
         Payment,
         Dispute,
         Client,
+        UserProfile,
         Rating,
         WalletTransaction,
         Notification,

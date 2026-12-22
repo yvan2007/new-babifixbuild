@@ -317,3 +317,85 @@ class DigitalContractAndIsolationTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {self.tok_cli}",
         )
         self.assertEqual(resp_get.json()["address"], "Cocody · Riviera 3")
+
+    def test_otp_console_logs_on_render_when_no_provider_configured(self):
+        from unittest.mock import patch
+        from adminpanel.services import sms_service, phone_otp_service
+
+        with self.settings(DEBUG=False), patch.dict(
+            "os.environ", {"SMS_PROVIDER": "console"}, clear=False
+        ):
+            with self.assertLogs("adminpanel.services.sms_service", level="WARNING") as cm:
+                res = sms_service.send_sms("+2250758123456", "BABIFIX : code 482913")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["channel"], "console")
+            self.assertTrue(any("482913" in m for m in cm.output))
+
+            otp_res = phone_otp_service.send_phone_otp("+2250758123456", channel="whatsapp")
+            self.assertTrue(otp_res["ok"])
+            self.assertTrue(otp_res.get("is_console_test"))
+            self.assertNotIn("otp", otp_res)
+            self.assertNotIn("code", otp_res)
+
+    def test_register_provider_syncs_and_updates_admin_counts_immediately(self):
+        from adminpanel.models import Provider, UserProfile
+        from adminpanel.views import _dashboard_kpi_payload
+        from adminpanel.views_admin_cockpit import compute_sidebar_counts
+        from adminpanel.services.phone_otp_service import build_phone_proof
+
+        phone = "+2250744556677"
+        proof = build_phone_proof(phone, "console")
+        resp = self.client.post(
+            "/api/auth/register",
+            data=json.dumps({
+                "role": "prestataire",
+                "name": "Ibrahim Test",
+                "phone_e164": phone,
+                "phone_verification_proof": proof,
+                "commune": "Marcory · Zone 4",
+                "skip_email_otp": True,
+                "country_code": "CI",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        body = resp.json()
+        self.assertEqual(body["phone_e164"], phone)
+        self.assertEqual(body["name"], "Ibrahim Test")
+        u = User.objects.get(username=body["username"])
+        self.assertTrue(Provider.objects.filter(user=u).exists())
+        self.assertTrue(UserProfile.objects.filter(user=u, phone_e164=phone).exists())
+
+        _stats, kpi, _chart, _fin = _dashboard_kpi_payload()
+        self.assertGreaterEqual(kpi["total_providers"], 1)
+        self.assertGreaterEqual(kpi["pending_providers"], 1)
+        sb = compute_sidebar_counts()
+        self.assertGreaterEqual(sb["pending_providers"], 1)
+
+    def test_register_client_persists_gps_coordinates(self):
+        from adminpanel.models import ClientSavedAddress
+        from adminpanel.services.phone_otp_service import build_phone_proof
+
+        phone = "+2250711223344"
+        proof = build_phone_proof(phone, "console")
+        resp = self.client.post(
+            "/api/auth/register",
+            data=json.dumps({
+                "role": "client",
+                "name": "Nadege GPS",
+                "phone_e164": phone,
+                "phone_verification_proof": proof,
+                "commune": "Cocody · Angre",
+                "latitude": 5.3942,
+                "longitude": -3.9918,
+                "country_code": "CI",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        u = User.objects.get(username=resp.json()["username"])
+        addr = ClientSavedAddress.objects.filter(user=u, is_default=True).first()
+        self.assertIsNotNone(addr)
+        self.assertEqual(addr.address_label, "Cocody · Angre")
+        self.assertAlmostEqual(addr.latitude, 5.3942, places=3)
+        self.assertAlmostEqual(addr.longitude, -3.9918, places=3)

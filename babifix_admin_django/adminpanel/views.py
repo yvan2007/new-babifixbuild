@@ -1556,13 +1556,23 @@ def _dashboard_kpi_payload():
     # qu'après le KYC, donc les compter raterait les inscrits récents (→ 0).
     # On prend le maximum entre les deux pour rester juste dans tous les cas.
     profiles_providers = UserProfile.objects.filter(
-        role=UserProfile.Role.PRESTATAIRE
+        role=UserProfile.Role.PRESTATAIRE,
+        is_deleted=False,
     ).count()
     profiles_clients = UserProfile.objects.filter(
-        role=UserProfile.Role.CLIENT
+        role=UserProfile.Role.CLIENT,
+        is_deleted=False,
     ).count()
-    total_providers = max(Provider.objects.count(), profiles_providers)
-    pending_providers = Provider.objects.filter(statut="En attente").count()
+    active_providers_qs = Provider.objects.filter(is_deleted=False)
+    total_providers = max(active_providers_qs.count(), profiles_providers)
+    pending_providers = active_providers_qs.filter(statut="En attente").count()
+    # Inclure aussi les UserProfile prestataire pas encore synchronises dans Provider
+    linked_prov_user_ids = active_providers_qs.exclude(user_id=None).values_list("user_id", flat=True)
+    unlinked_pending_providers = UserProfile.objects.filter(
+        role=UserProfile.Role.PRESTATAIRE,
+        is_deleted=False,
+    ).exclude(user_id__in=linked_prov_user_ids).count()
+    pending_providers += unlinked_pending_providers
     total_reservations = Reservation.objects.count()
     active_reservations = Reservation.objects.exclude(statut__in=_TERMINAL).count()
     done_reservations = Reservation.objects.filter(statut="Terminee").count()
@@ -3258,7 +3268,7 @@ def dashboard(request):
         return redirect(f"/?section={section}")
 
     search_q = request.GET.get("q", "").strip()
-    if section == "dashboard":
+    if section in ("dashboard", "reservations", "paiements", "prestataires", "clients"):
         stats, kpi, kpi_chart, finance_kpis = _dashboard_kpi_payload()
     else:
         stats, kpi, kpi_chart, finance_kpis = [], {}, {}, {}
@@ -8805,7 +8815,7 @@ def api_auth_register(request):
     except Exception:
         pass
 
-    # Synchroniser le Client dans la table admin dès l'inscription
+    # Synchroniser le Client ou le Prestataire dans les tables admin des l'inscription
     if role == UserProfile.Role.CLIENT:
         try:
             client_email = user.email or username
@@ -8818,6 +8828,49 @@ def api_auth_register(request):
             )
         except Exception:
             pass  # Ne pas bloquer l'inscription si la synchro échoue
+        if commune_client:
+            try:
+                from .models import ClientSavedAddress
+                raw_lat = payload.get("latitude")
+                raw_lon = payload.get("longitude")
+                try:
+                    lat_f = float(raw_lat) if raw_lat not in (None, "") else 5.3600
+                    lon_f = float(raw_lon) if raw_lon not in (None, "") else -4.0083
+                except (TypeError, ValueError):
+                    lat_f, lon_f = 5.3600, -4.0083
+                ClientSavedAddress.objects.update_or_create(
+                    user=user,
+                    is_default=True,
+                    defaults={
+                        "label": "Domicile",
+                        "address_label": commune_client,
+                        "latitude": lat_f,
+                        "longitude": lon_f,
+                    },
+                )
+            except Exception:
+                pass
+    elif role == UserProfile.Role.PRESTATAIRE:
+        try:
+            Provider.objects.get_or_create(
+                user=user,
+                defaults={
+                    "nom": full_name or username,
+                    "specialite": "",
+                    "ville": commune_client or country_code or "",
+                    "wallet_phone": phone_e164[:20] if phone_e164 else "",
+                    "statut": Provider.Status.PENDING,
+                    "is_approved": False,
+                },
+            )
+        except Exception:
+            pass
+
+    try:
+        from .perf_signals import invalidate_admin_dashboard_cache
+        invalidate_admin_dashboard_cache()
+    except Exception:
+        pass
 
     token = create_token(user.id, role)
     refresh = create_refresh_token(user.id, role)
@@ -8828,6 +8881,8 @@ def api_auth_register(request):
             "refresh": refresh,
             "role": role,
             "username": user.username,
+            "name": full_name,
+            "phone_e164": phone_e164,
         },
         status=201,
     )

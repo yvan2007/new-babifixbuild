@@ -809,12 +809,14 @@ class BabifixUserStore {
     return null;
   }
 
-  /// Inscription Client zero friction : Telephone verifie + Nom/Prenom + Commune.
+  /// Inscription Client zero friction : Telephone verifie + Nom/Prenom + Commune/GPS.
   static Future<String?> registerByPhone({
     required String name,
     required String phoneE164,
     required String phoneVerificationProof,
     String commune = '',
+    double? latitude,
+    double? longitude,
     String email = '',
     String password = '',
     String countryCode = 'CI',
@@ -836,6 +838,8 @@ class BabifixUserStore {
               'phone_e164': cleanPhone,
               'phone_verification_proof': phoneVerificationProof.trim(),
               if (commune.trim().isNotEmpty) 'commune': commune.trim(),
+              if (latitude != null) 'latitude': latitude,
+              if (longitude != null) 'longitude': longitude,
               if (email.trim().isNotEmpty) 'email': email.trim().toLowerCase(),
               if (password.isNotEmpty) 'password': password,
               'country_code': countryCode,
@@ -853,8 +857,12 @@ class BabifixUserStore {
           phoneE164: cleanPhone,
           name: name.trim(),
         );
-        if (err == null && commune.trim().isNotEmpty) {
-          await saveProfile(address: commune.trim());
+        if (err == null && (commune.trim().isNotEmpty || (latitude != null && longitude != null))) {
+          await saveProfile(
+            address: commune.trim().isNotEmpty ? commune.trim() : null,
+            addressLat: latitude,
+            addressLng: longitude,
+          );
         }
         return err;
       }

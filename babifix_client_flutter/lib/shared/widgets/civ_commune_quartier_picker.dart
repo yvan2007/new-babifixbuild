@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+
 import '../data/civ_locations.dart';
 
 class CivLocationSelection {
@@ -17,15 +23,127 @@ class CivLocationSelection {
   String get formatted => formatCivLocation(commune, quartier);
 }
 
-/// Champ selecteur structure Commune / Ville + Quartier (Cote d'Ivoire).
-/// Remplace toute saisie manuelle brute et garantit un rendu sobre adapte au theme.
-class CivCommuneQuartierField extends StatelessWidget {
+/// Trouve la commune CI la plus proche de (lat, lon) par distance geometrique.
+CivCommune _nearestCivCommune(double lat, double lon) {
+  var best = kCivCommunes.first;
+  var bestD = double.infinity;
+  for (final c in kCivCommunes) {
+    final dLat = lat - c.lat;
+    final dLon = (lon - c.lon) * math.cos(lat * math.pi / 180.0);
+    final d2 = dLat * dLat + dLon * dLon;
+    if (d2 < bestD) {
+      bestD = d2;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/// Detecte en temps reel la commune et le quartier via GPS + Nominatim (repli hors-ligne).
+Future<CivLocationSelection?> detectCurrentCivLocation(BuildContext context) async {
+  try {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Activez le GPS de votre telephone pour vous localiser.')),
+        );
+      }
+      return null;
+    }
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Autorisation de localisation refusee. Choisissez votre commune manuellement.')),
+        );
+      }
+      return null;
+    }
+
+    final pos = await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.medium,
+        timeLimit: Duration(seconds: 12),
+      ),
+    );
+
+    String communeName = '';
+    String quartierName = '';
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${pos.latitude}&lon=${pos.longitude}&zoom=16&addressdetails=1&accept-language=fr',
+      );
+      final resp = await http
+          .get(uri, headers: const {'User-Agent': 'BabifixClient/1.0 (babifix.ci)'})
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final addr = (data['address'] as Map<String, dynamic>?) ?? const {};
+        final candidates = [
+          addr['city_district'],
+          addr['municipality'],
+          addr['town'],
+          addr['city'],
+          addr['county'],
+        ].whereType<String>().map((s) => s.trim()).where((s) => s.isNotEmpty);
+        for (final cand in candidates) {
+          final found = findCivCommune(cand);
+          if (found != null) {
+            communeName = found.name;
+            break;
+          }
+        }
+        final qRaw = [
+          addr['neighbourhood'],
+          addr['suburb'],
+          addr['quarter'],
+          addr['hamlet'],
+        ].whereType<String>().map((s) => s.trim()).firstWhere(
+              (s) => s.isNotEmpty && s.toLowerCase() != communeName.toLowerCase(),
+              orElse: () => '',
+            );
+        quartierName = qRaw;
+      }
+    } catch (_) {
+      // Hors-ligne / Nominatim lent : repli commune la plus proche
+    }
+
+    if (communeName.isEmpty) {
+      final nearest = _nearestCivCommune(pos.latitude, pos.longitude);
+      communeName = nearest.name;
+    }
+
+    return CivLocationSelection(
+      commune: communeName,
+      quartier: quartierName,
+      lat: pos.latitude,
+      lon: pos.longitude,
+    );
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Position GPS indisponible pour le moment. Reessayez ou choisissez dans la liste.')),
+      );
+    }
+    return null;
+  }
+}
+
+/// Champ selecteur structure Commune / Ville + Quartier (Cote d'Ivoire)
+/// avec detection GPS temps reel et reverse-geocoding Nominatim.
+class CivCommuneQuartierField extends StatefulWidget {
   final String commune;
   final String quartier;
   final String label;
   final String hint;
   final bool requireQuartier;
   final bool darkSurface;
+  final bool showGpsButton;
   final ValueChanged<CivLocationSelection> onSelected;
 
   const CivCommuneQuartierField({
@@ -36,30 +154,79 @@ class CivCommuneQuartierField extends StatelessWidget {
     this.hint = 'Choisir votre commune et quartier',
     this.requireQuartier = true,
     this.darkSurface = false,
+    this.showGpsButton = true,
     required this.onSelected,
   });
 
   @override
+  State<CivCommuneQuartierField> createState() => _CivCommuneQuartierFieldState();
+}
+
+class _CivCommuneQuartierFieldState extends State<CivCommuneQuartierField> {
+  bool _locating = false;
+
+  Future<void> _locateNow() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final res = await detectCurrentCivLocation(context);
+      if (res != null && mounted) {
+        widget.onSelected(res);
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final isDark = darkSurface || Theme.of(context).brightness == Brightness.dark;
+    final isDark = widget.darkSurface || Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF1A2230) : const Color(0xFFF8FAFC);
     final border = isDark ? const Color(0xFF2E3B4E) : const Color(0xFFCBD5E1);
     final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
     final textMuted = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final accent = const Color(0xFFEA580C);
-    final display = formatCivLocation(commune, quartier);
+    final gpsAccent = const Color(0xFF0284C7);
+    final display = formatCivLocation(widget.commune, widget.quartier);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (label.isNotEmpty) ...[
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF334155),
-            ),
+        if (widget.label.isNotEmpty) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF334155),
+                  ),
+                ),
+              ),
+              if (widget.showGpsButton)
+                TextButton.icon(
+                  onPressed: _locating ? null : _locateNow,
+                  style: TextButton.styleFrom(
+                    foregroundColor: gpsAccent,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: _locating
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0284C7)),
+                        )
+                      : const Icon(Icons.my_location_rounded, size: 14),
+                  label: Text(
+                    _locating ? 'Localisation...' : 'GPS temps reel',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 6),
         ],
@@ -68,12 +235,12 @@ class CivCommuneQuartierField extends StatelessWidget {
           onTap: () async {
             final res = await showCivLocationPicker(
               context,
-              initialCommune: commune,
-              initialQuartier: quartier,
-              requireQuartier: requireQuartier,
+              initialCommune: widget.commune,
+              initialQuartier: widget.quartier,
+              requireQuartier: widget.requireQuartier,
               darkSurface: isDark,
             );
-            if (res != null) onSelected(res);
+            if (res != null) widget.onSelected(res);
           },
           child: Container(
             width: double.infinity,
@@ -93,7 +260,7 @@ class CivCommuneQuartierField extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    display.isNotEmpty ? display : hint,
+                    display.isNotEmpty ? display : widget.hint,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

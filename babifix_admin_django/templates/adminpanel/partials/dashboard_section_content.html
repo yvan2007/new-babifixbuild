@@ -255,7 +255,7 @@
               <tr>
                 <td><strong>{{ sp.nom }}</strong></td>
                 <td>{% if sp.category %}{{ sp.category.nom }}{% else %}{{ sp.specialite }}{% endif %} · {{ sp.ville|default:"Abidjan" }}</td>
-                <td class="tabular-nums">{{ sp.telephone|default:"-" }}</td>
+                <td class="tabular-nums">{{ sp.user.profile.phone_e164|default:sp.wallet_phone|default:"-" }}</td>
                 <td>
                   <form method="post" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     {% csrf_token %}

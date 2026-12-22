@@ -57,14 +57,27 @@ def send_sms(phone: str, message: str) -> dict:
     if provider == "orange":
         return _send_orange(phone, message)
 
-    # Défaut "console" : gratuit, journalisé (code masque hors DEBUG pour securite)
+    # Défaut "console" : gratuit, journalisé dans les logs serveur (ex. Render).
+    # Tant qu'aucun fournisseur SMS réel (twilio/orange/whatsapp) n'est branché,
+    # on affiche le code pour permettre les tests du Dirigeant, sauf si
+    # OTP_LOG_TO_CONSOLE=0 est explicitement posé. Le code n'est JAMAIS renvoyé
+    # dans la réponse HTTP JSON au mobile.
     try:
         from django.conf import settings as _dj_settings
         is_debug = bool(getattr(_dj_settings, "DEBUG", False))
     except Exception:
         is_debug = False
-    if is_debug:
-        logger.info("SMS (console dev) -> %s : %s", phone, message)
+    _env_log = (os.getenv("OTP_LOG_TO_CONSOLE") or "").strip().lower()
+    if _env_log in ("0", "false", "no", "off"):
+        show_code = False
+    elif _env_log in ("1", "true", "yes", "on"):
+        show_code = True
+    else:
+        show_code = is_debug or (provider == "console")
+
+    if show_code:
+        tag = "console dev" if is_debug else "TEST-RENDER / SMS_PROVIDER=console"
+        logger.warning("SMS (%s) -> %s : %s", tag, phone, message)
     else:
         import re as _re
         masked_msg = _re.sub(r"\b\d{4,8}\b", "[CODE_MASQUE]", message or "")

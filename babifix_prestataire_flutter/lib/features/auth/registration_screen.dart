@@ -1084,7 +1084,14 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                   decoration: const InputDecoration(
                     labelText: 'Téléphone Mobile Money',
                   ),
-                  onChanged: (phone) => _phoneE164 = phone.completeNumber,
+                  onChanged: (phone) {
+                    final next = phone.completeNumber;
+                    if (next != _phoneE164) {
+                      _phoneVerificationProof = '';
+                      _existingPhoneAccessToken = '';
+                    }
+                    _phoneE164 = next;
+                  },
                 ),
               ),
             ),
@@ -2132,11 +2139,13 @@ class _RegistrationScreenState extends State<RegistrationScreen>
     final base = babifixApiBaseUrl();
     final email = _emailCtrl.text.trim();
     // Username = prefix de l'email (sans @domaine), pas l'email entier
+    final phoneDigits = _phoneE164.replaceAll(RegExp(r'\D'), '');
+    final phoneBase = phoneDigits.isNotEmpty
+        ? 'bfx_${phoneDigits.length > 10 ? phoneDigits.substring(phoneDigits.length - 10) : phoneDigits}'
+        : 'prest_artisan';
     final username = email.isNotEmpty && email.contains('@')
         ? email.split('@').first
-        : (email.isNotEmpty
-              ? email
-              : 'prest_${DateTime.now().millisecondsSinceEpoch}');
+        : (email.isNotEmpty ? email : phoneBase);
     final password = _passCtrl.text;
     final phone = _phoneE164.trim();
     final villeText = _villeCtrl.text.trim();

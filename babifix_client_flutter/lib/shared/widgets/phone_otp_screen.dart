@@ -153,13 +153,16 @@ class _PhoneOtpScreenState extends State<PhoneOtpScreen> {
       if (!mounted) return;
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode == 200 && data['ok'] == true) {
+        final isConsoleTest =
+            data['is_console_test'] == true || data['channel'] == 'console';
         final canalLabel = _channel == 'whatsapp' ? 'WhatsApp' : 'SMS';
         setState(() {
           _normalizedPhone = (data['phone_e164'] ?? phoneE164).toString();
           _codeSent = true;
           _sending = false;
-          _infoBanner =
-              'Code a 6 chiffres envoye par $canalLabel au ${_normalizedPhone!}.';
+          _infoBanner = isConsoleTest
+              ? 'Mode test serveur actif : consultez le code OTP a 6 chiffres dans les logs Render pour ${_normalizedPhone!}.'
+              : 'Code a 6 chiffres envoye par $canalLabel au ${_normalizedPhone!}.';
         });
         _startCooldown();
       } else {
